@@ -116,6 +116,35 @@ def list_seats_with_status(
     return out
 
 
+def get_day_slot_counts(db: Session, date_ist: str) -> dict[str, int]:
+    """Return active booking counts for each preset 2-hour IST slot on YYYY-MM-DD."""
+    presets = [(9, 11), (11, 13), (13, 15), (15, 17), (17, 19)]
+    counts: dict[str, int] = {}
+    try:
+        day_start = datetime.fromisoformat(f"{date_ist}T00:00:00+05:30").astimezone(timezone.utc)
+        day_end = day_start + timedelta(days=1)
+    except ValueError:
+        return counts
+
+    bks = (
+        db.query(SeatBooking)
+        .filter(
+            SeatBooking.status.in_(["confirmed", "checked_in"]),
+            SeatBooking.slot_start < day_end,
+            SeatBooking.slot_end > day_start,
+        )
+        .all()
+    )
+    for sh, eh in presets:
+        ws = datetime.fromisoformat(f"{date_ist}T{sh:02d}:00:00+05:30").astimezone(timezone.utc)
+        we = datetime.fromisoformat(f"{date_ist}T{eh:02d}:00:00+05:30").astimezone(timezone.utc)
+        label = f"{sh:02d}:00-{eh:02d}:00"
+        counts[label] = sum(
+            1 for b in bks if _ensure_utc(b.slot_start) < we and _ensure_utc(b.slot_end) > ws
+        )
+    return counts
+
+
 def check_seats_availability(
     db: Session, seat_ids: list[int], slot_start: datetime, slot_end: datetime
 ) -> list[dict[str, Any]]:

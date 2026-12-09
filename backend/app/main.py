@@ -1,7 +1,7 @@
 from contextlib import asynccontextmanager
 import logging
 
-from fastapi import Depends, FastAPI, HTTPException, Response
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -65,6 +65,17 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def no_store_api_cache(request: Request, call_next):
+    """Prevent browsers, PWAs, or reverse proxies from serving stale dynamic API state across accounts."""
+    response = await call_next(request)
+    path = request.url.path
+    if path.startswith("/api/") and not path.endswith("/cover.svg"):
+        response.headers.setdefault("Cache-Control", "no-store, no-cache, must-revalidate")
+        response.headers.setdefault("Pragma", "no-cache")
+    return response
 
 # Register API routers
 app.include_router(auth.router)

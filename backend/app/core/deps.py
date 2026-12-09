@@ -12,10 +12,13 @@ def get_current_user(
     authorization: str | None = Header(default=None),
     slh_session: str | None = Cookie(default=None),
 ) -> User:
-    settings = get_settings()
-    token = slh_session
-    if not token and authorization and authorization.lower().startswith("bearer "):
+    # Prefer per-tab Bearer token when sent so multiple accounts (Student + Faculty + Admin)
+    # can run simultaneously in separate tabs of the same browser without overwriting each other.
+    token = None
+    if authorization and authorization.lower().startswith("bearer "):
         token = authorization.split(" ", 1)[1].strip()
+    if not token:
+        token = slh_session
 
     if not token:
         raise HTTPException(

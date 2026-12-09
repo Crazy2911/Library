@@ -1,8 +1,8 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Armchair, CheckCircle2, Clock, QrCode, XCircle } from 'lucide-react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { QRCodeSVG } from 'qrcode.react'
-import { api, formatDateTimeIST, formatTimeIST } from '../lib/api'
+import { api, formatDateTimeIST, formatTimeIST, notifyCrossTabSync, subscribeCrossTabSync } from '../lib/api'
 import { QRScannerModal } from '../components/QRScannerModal'
 import type { Seat, SeatBooking } from '../types'
 
@@ -59,20 +59,36 @@ export function SeatReservationPage() {
   const slotEnd = buildSlotISO(dateStr, endHour)
 
   const { data: seatsData } = useQuery({
-    queryKey: ['seats', slotStart, slotEnd],
+    queryKey: ['seats', slotStart, slotEnd, dateStr],
     queryFn: () =>
-      api<{ items: Seat[] }>(
-        `/api/seats?slot_start=${encodeURIComponent(slotStart)}&slot_end=${encodeURIComponent(slotEnd)}`
+      api<{ items: Seat[]; slot_counts?: Record<string, number> }>(
+        `/api/seats?slot_start=${encodeURIComponent(slotStart)}&slot_end=${encodeURIComponent(slotEnd)}&date_ist=${encodeURIComponent(dateStr)}`
       ),
     placeholderData: keepPreviousData,
-    refetchInterval: 5000,
+    staleTime: 0,
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: true,
+    refetchInterval: 4000,
   })
 
   const { data: myBks } = useQuery({
     queryKey: ['my-seat-bookings'],
     queryFn: () => api<{ items: SeatBooking[] }>('/api/seats/my-bookings'),
-    refetchInterval: 5000,
+    staleTime: 0,
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: true,
+    refetchInterval: 4000,
   })
+
+  // Instant cross-tab live sync (e.g. Student reserves in Tab 1 -> Faculty Tab 2 locks that seat immediately!)
+  useEffect(() => {
+    return subscribeCrossTabSync((topic) => {
+      if (topic === 'seats' || topic === 'all') {
+        qc.invalidateQueries({ queryKey: ['seats'] })
+        qc.invalidateQueries({ queryKey: ['my-seat-bookings'] })
+      }
+    })
+  }, [qc])
 
   const checkMut = useMutation({
     mutationFn: () =>
@@ -99,8 +115,12 @@ export function SeatReservationPage() {
       setAvailResult(null)
       qc.invalidateQueries({ queryKey: ['seats'] })
       qc.invalidateQueries({ queryKey: ['my-seat-bookings'] })
+      notifyCrossTabSync('seats')
     },
-    onError: (e: any) => setBanner({ ok: false, text: e.message }),
+    onError: (e: any) => {
+      setBanner({ ok: false, text: e.message })
+      qc.invalidateQueries({ queryKey: ['seats'] })
+    },
   })
 
   const checkInMut = useMutation({
@@ -114,6 +134,7 @@ export function SeatReservationPage() {
       setBanner({ ok: true, text: `Checked in to seat ${bk.seat_label}! Enjoy your study session.` })
       qc.invalidateQueries({ queryKey: ['my-seat-bookings'] })
       qc.invalidateQueries({ queryKey: ['seats'] })
+      notifyCrossTabSync('seats')
     },
     onError: (e: any) => {
       setScannerOpen(false)
@@ -126,6 +147,7 @@ export function SeatReservationPage() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['my-seat-bookings'] })
       qc.invalidateQueries({ queryKey: ['seats'] })
+      notifyCrossTabSync('seats')
     },
   })
 
@@ -187,25 +209,34 @@ export function SeatReservationPage() {
           <div className="flex-1">
             <label className="mb-1 block text-[11px] font-bold uppercase text-slate-500">Quick Time Slots</label>
             <div className="flex flex-wrap gap-1.5">
-              {PRESET_SLOTS.map((p) => (
-                <button
-                  key={p.label}
-                  type="button"
-                  onClick={() => {
-                    setStartHour(p.startH)
-                    setEndHour(p.endH)
-                    setSelectedIds([])
-                    setAvailResult(null)
-                  }}
-                  className={`rounded-full px-3.5 py-2 text-xs font-bold transition ${
-                    startHour === p.startH && endHour === p.endH
-                      ? 'bg-[#FACC15] text-[#1F1A11] shadow-sm'
-                      : 'bg-[#FFFBEB] border border-amber-200/80 text-[#5C513D] hover:bg-amber-100'
-                  }`}
-                >
-                  <Clock className="mr-1 inline h-3 w-3" /> {p.label}
-                </button>
-              ))}
+              {PRESET_SLOTS.map((p) => {
+                const slotKey = `${String(p.startH).padStart(2, '0')}:00-${String(p.endH).padStart(2, '0')}:00`
+                const bookedCount = seatsData?.slot_counts?.[slotKey] || 0
+                return (
+                  <button
+                    key={p.label}
+                    type="button"
+                    onClick={() => {
+                      setStartHour(p.startH)
+                      setEndHour(p.endH)
+                      setSelectedIds([])
+                      setAvailResult(null)
+                    }}
+                    className={`rounded-full px-3.5 py-2 text-xs font-bold transition ${
+                      startHour === p.startH && endHour === p.endH
+                        ? 'bg-[#FACC15] text-[#1F1A11] shadow-sm'
+                        : 'bg-[#FFFBEB] border border-amber-200/80 text-[#5C513D] hover:bg-amber-100'
+                    }`}
+                  >
+                    <Clock className="mr-1 inline h-3 w-3" /> {p.label}
+                    {bookedCount > 0 && (
+                      <span className="ml-1.5 rounded-full bg-amber-900/10 px-1.5 py-0.5 text-[10px] font-extrabold">
+                        {bookedCount}
+                      </span>
+                    )}
+                  </button>
+                )
+              })}
             </div>
           </div>
           <div className="flex items-center gap-2">

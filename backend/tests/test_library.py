@@ -404,6 +404,7 @@ def test_analytics_30d_vs_90d_multiaccount_seats_and_autocrop(tmp_path):
     assert sum(p["borrows"] for p in a90["borrow_trend"]) == 2
 
     # Multi-account seat isolation: s1 books a seat, s2 sees it reserved (is_mine=False) and cannot cancel it
+    fac = _make_user(db, "FAC101", "faculty", "CSE")
     seats = create_seat_block(db, "Ground Floor", "MultiTest", "general", 1, 2)
     slot_start = now_utc + timedelta(minutes=15)
     slot_end = slot_start + timedelta(hours=2)
@@ -411,13 +412,33 @@ def test_analytics_30d_vs_90d_multiaccount_seats_and_autocrop(tmp_path):
 
     view_s1 = {s["id"]: s for s in list_seats_with_status(db, slot_start, slot_end, current_user=s1)}
     view_s2 = {s["id"]: s for s in list_seats_with_status(db, slot_start, slot_end, current_user=s2)}
+    view_fac = {s["id"]: s for s in list_seats_with_status(db, slot_start, slot_end, current_user=fac)}
     assert view_s1[seats[0].id]["is_mine"] is True
     assert view_s1[seats[0].id]["current_status"] == "reserved"
     assert view_s2[seats[0].id]["is_mine"] is False
     assert view_s2[seats[0].id]["current_status"] == "reserved"
+    assert view_fac[seats[0].id]["is_mine"] is False
+    assert view_fac[seats[0].id]["current_status"] == "reserved"
+    with pytest.raises(ValueError, match="already booked"):
+        book_seats(db, fac, [seats[0].id], slot_start, slot_end)
     with pytest.raises(ValueError, match="only cancel your own"):
-        cancel_booking(db, bks[0].id, s2)
+        cancel_booking(db, bks[0].id, fac)
     db.close()
+
+    # Verify per-tab Bearer isolation + no-store header via HTTP (Student & Faculty side-by-side in one browser!)
+    client = TestClient(app)
+    s_tok = client.post("/api/auth/login", json={"identifier": "S101", "password": "pass123"}).json()["access_token"]
+    f_tok = client.post("/api/auth/login", json={"identifier": "FAC101", "password": "pass123"}).json()["access_token"]
+    # Even though cookie is now FAC101, Bearer s_tok still identifies S101 (Tab 1) while f_tok identifies FAC101 (Tab 2)!
+    assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {s_tok}"}).json()["role"] == "student"
+    assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {f_tok}"}).json()["role"] == "faculty"
+    seats_resp = client.get(
+        f"/api/seats?slot_start={slot_start.isoformat().replace('+00:00', 'Z')}&slot_end={slot_end.isoformat().replace('+00:00', 'Z')}",
+        headers={"Authorization": f"Bearer {f_tok}"},
+    )
+    assert "no-store" in seats_resp.headers.get("cache-control", "").lower()
+    fac_seat = next(x for x in seats_resp.json()["items"] if x["id"] == seats[0].id)
+    assert fac_seat["current_status"] == "reserved" and fac_seat["is_mine"] is False
 
     # Auto-crop check 1: white paper sheet on dark wooden desk -> cleanly cropped to page
     desk_img = np.full((900, 700, 3), (45, 60, 85), dtype=np.uint8)

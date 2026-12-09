@@ -1,7 +1,7 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Armchair, Plus } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, formatDateTimeIST } from '../../lib/api'
+import { api, formatDateTimeIST, notifyCrossTabSync, subscribeCrossTabSync } from '../../lib/api'
 import type { Seat, SeatBooking } from '../../types'
 
 export function AdminSeatsPage() {
@@ -12,26 +12,41 @@ export function AdminSeatsPage() {
   const { data: seatsData } = useQuery({
     queryKey: ['admin-seats-live'],
     queryFn: () => api<{ items: Seat[] }>('/api/seats'),
-    refetchInterval: 5000,
+    staleTime: 0,
+    refetchInterval: 4000,
   })
 
   const { data: bookingsData } = useQuery({
     queryKey: ['admin-seat-bookings'],
     queryFn: () => api<{ items: SeatBooking[] }>('/api/seats/admin/bookings'),
-    refetchInterval: 10000,
+    staleTime: 0,
+    refetchInterval: 4000,
   })
+
+  useEffect(() => {
+    return subscribeCrossTabSync((topic) => {
+      if (topic === 'seats' || topic === 'all') {
+        qc.invalidateQueries({ queryKey: ['admin-seats-live'] })
+        qc.invalidateQueries({ queryKey: ['admin-seat-bookings'] })
+      }
+    })
+  }, [qc])
 
   const createBlockMut = useMutation({
     mutationFn: () => api('/api/seats/admin/blocks', { method: 'POST', body: JSON.stringify(blockForm) }),
     onSuccess: (r: any) => {
       setMsg(`Created ${r.created_count} new seats in ${blockForm.block}.`)
       qc.invalidateQueries({ queryKey: ['admin-seats-live'] })
+      notifyCrossTabSync('seats')
     },
   })
 
   const toggleSeatMut = useMutation({
     mutationFn: (id: number) => api(`/api/seats/admin/seats/${id}/toggle`, { method: 'PATCH' }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['admin-seats-live'] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['admin-seats-live'] })
+      notifyCrossTabSync('seats')
+    },
   })
 
   const grouped = useMemo(() => {

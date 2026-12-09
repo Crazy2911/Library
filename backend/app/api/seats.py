@@ -17,6 +17,7 @@ from app.services.seat_service import (
     check_in_seat,
     check_seats_availability,
     create_seat_block,
+    get_day_slot_counts,
     list_seats_with_status,
     release_stale_bookings,
     serialize_booking,
@@ -29,10 +30,13 @@ router = APIRouter(prefix="/api/seats", tags=["seats"])
 def list_seats(
     slot_start: datetime | None = Query(default=None),
     slot_end: datetime | None = Query(default=None),
+    date_ist: str | None = Query(default=None),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    return {"items": list_seats_with_status(db, slot_start=slot_start, slot_end=slot_end, current_user=user)}
+    items = list_seats_with_status(db, slot_start=slot_start, slot_end=slot_end, current_user=user)
+    slot_counts = get_day_slot_counts(db, date_ist) if date_ist else {}
+    return {"items": items, "slot_counts": slot_counts}
 
 
 @router.post("/availability")

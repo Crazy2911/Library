@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { api } from '../lib/api'
+import { api, setTabAccessToken } from '../lib/api'
 import type { User } from '../types'
 
 interface AuthContextValue {
@@ -32,6 +32,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     refresh()
     const onUnauth = () => {
+      setTabAccessToken(null)
       qc.clear()
       setUser(null)
     }
@@ -40,17 +41,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [qc])
 
   const login = async (identifier: string, password: string) => {
-    const res = await api<{ user: User }>('/api/auth/login', {
+    const res = await api<{ user: User; access_token?: string }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ identifier, password }),
     })
-    // Purge any cached data from a previous account (seats, bookings, loans, print jobs, etc.)
+    // Store per-tab JWT in sessionStorage so Student, Faculty, and Admin tabs can run side-by-side
+    setTabAccessToken(res.access_token || null)
     qc.clear()
     setUser(res.user)
     return res.user
   }
 
   const logout = async () => {
+    setTabAccessToken(null)
     await api('/api/auth/logout', { method: 'POST' })
     qc.clear()
     setUser(null)

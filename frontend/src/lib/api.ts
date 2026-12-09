@@ -1,3 +1,48 @@
+const TAB_TOKEN_KEY = 'slh_tab_token'
+
+export function setTabAccessToken(token: string | null): void {
+  try {
+    if (token) sessionStorage.setItem(TAB_TOKEN_KEY, token)
+    else sessionStorage.removeItem(TAB_TOKEN_KEY)
+  } catch {
+    // ignore storage errors in restricted contexts
+  }
+}
+
+export function getTabAccessToken(): string | null {
+  try {
+    return sessionStorage.getItem(TAB_TOKEN_KEY)
+  } catch {
+    return null
+  }
+}
+
+export function notifyCrossTabSync(topic: 'seats' | 'circulation' | 'print' | 'all' = 'all'): void {
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel('slh-live-sync')
+      ch.postMessage({ topic, ts: Date.now() })
+      ch.close()
+    }
+  } catch {
+    // ignore if unsupported
+  }
+}
+
+export function subscribeCrossTabSync(onTopic: (topic: string) => void): () => void {
+  try {
+    if (typeof BroadcastChannel === 'undefined') return () => {}
+    const ch = new BroadcastChannel('slh-live-sync')
+    ch.onmessage = (ev) => {
+      const t = ev?.data?.topic
+      if (typeof t === 'string') onTopic(t)
+    }
+    return () => ch.close()
+  } catch {
+    return () => {}
+  }
+}
+
 export class ApiError extends Error {
   status: number
   constructor(message: string, status: number) {
@@ -11,11 +56,16 @@ export async function api<T = any>(path: string, init: RequestInit = {}): Promis
   if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }
+  const tabTok = getTabAccessToken()
+  if (tabTok && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${tabTok}`)
+  }
 
   const res = await fetch(path, {
     ...init,
     headers,
     credentials: 'include',
+    cache: 'no-store',
   })
 
   if (!res.ok) {
@@ -81,7 +131,10 @@ export function formatTimeIST(iso: string | Date): string {
  * interception and triggers an immediate native browser download on desktop & mobile.
  */
 export async function downloadPdfFile(url: string, fallbackFilename: string): Promise<void> {
-  const res = await fetch(url, { credentials: 'include' })
+  const headers = new Headers()
+  const tabTok = getTabAccessToken()
+  if (tabTok) headers.set('Authorization', `Bearer ${tabTok}`)
+  const res = await fetch(url, { credentials: 'include', headers, cache: 'no-store' })
   if (!res.ok) {
     let detail = `Download failed (${res.status})`
     try {
