@@ -59,3 +59,30 @@ export function formatDateTimeIST(iso: string | Date): string {
     timeZone: 'Asia/Kolkata',
   })
 }
+
+/**
+ * Reliable authenticated binary file download that bypasses PWA Service Worker navigation
+ * interception and triggers an immediate native browser download on desktop & mobile.
+ */
+export async function downloadPdfFile(url: string, fallbackFilename: string): Promise<void> {
+  const res = await fetch(url, { credentials: 'include' })
+  if (!res.ok) {
+    let detail = `Download failed (${res.status})`
+    try {
+      const data = await res.json()
+      detail = data.detail || detail
+    } catch {
+      // ignore
+    }
+    throw new Error(detail)
+  }
+  const blob = await res.blob()
+  const blobUrl = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = blobUrl
+  a.download = fallbackFilename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000)
+}

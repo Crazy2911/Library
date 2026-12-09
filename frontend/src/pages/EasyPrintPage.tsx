@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { CheckCircle2, Download, FileText, Printer, QrCode, Sparkles, Upload } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, formatDateTimeIST } from '../lib/api'
+import { api, downloadPdfFile, formatDateTimeIST } from '../lib/api'
 import type { PrintJob } from '../types'
 
 export function EasyPrintPage() {
@@ -17,7 +17,21 @@ export function EasyPrintPage() {
   const [runOcr, setRunOcr] = useState(false)
   const [paymentRef, setPaymentRef] = useState('')
   const [previewSalt, setPreviewSalt] = useState(0)
+  const [downloadingId, setDownloadingId] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
+
+  const handleDownload = async (job: PrintJob) => {
+    setError(null)
+    setDownloadingId(job.id)
+    try {
+      const safeName = job.file_name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]+/g, '_')
+      await downloadPdfFile(job.download_url, `EasyPrint_${job.id}_${safeName}.pdf`)
+    } catch (e: any) {
+      setError(e.message || 'Could not download PDF')
+    } finally {
+      setDownloadingId(null)
+    }
+  }
 
   const { data: cfg } = useQuery({
     queryKey: ['print-config'],
@@ -459,15 +473,16 @@ export function EasyPrintPage() {
             </div>
 
             <div className="mt-6 flex flex-wrap gap-3">
-              <a
-                href={activeJob.download_url}
-                target="_blank"
-                rel="noreferrer"
+              <button
+                type="button"
+                onClick={() => handleDownload(activeJob)}
+                disabled={downloadingId === activeJob.id}
                 className="btn-primary flex-1 py-3"
-                title="Open or download the print-ready A4 PDF"
+                title="Generate and download the print-ready A4 PDF"
               >
-                <Download className="h-4 w-4" /> Download PDF
-              </a>
+                <Download className="h-4 w-4" />{' '}
+                {downloadingId === activeJob.id ? 'Generating PDF…' : 'Download PDF'}
+              </button>
               <button onClick={() => setStep(2)} className="btn-secondary">
                 Edit Options
               </button>
@@ -510,9 +525,14 @@ export function EasyPrintPage() {
                   </td>
                   <td className="py-2.5 text-slate-500">{formatDateTimeIST(j.created_at)}</td>
                   <td className="py-2.5 text-right">
-                    <a href={j.download_url} target="_blank" rel="noreferrer" className="font-semibold text-blue-700 hover:underline">
-                      PDF
-                    </a>
+                    <button
+                      type="button"
+                      onClick={() => handleDownload(j)}
+                      disabled={downloadingId === j.id}
+                      className="btn-ghost px-2 py-1 text-xs font-bold text-[#854D0E]"
+                    >
+                      {downloadingId === j.id ? '…' : 'Download PDF'}
+                    </button>
                   </td>
                 </tr>
               ))}

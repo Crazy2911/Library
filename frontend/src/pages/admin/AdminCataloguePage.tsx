@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Plus, Printer, Search, Sparkles, Upload } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api } from '../../lib/api'
+import { api, downloadPdfFile } from '../../lib/api'
 import { PVPSIT_RACKS } from '../../components/RackView3D'
 import type { Book } from '../../types'
 
@@ -273,15 +273,14 @@ export function AdminCataloguePage() {
                     >
                       +1 Copy
                     </button>
-                    <a
-                      href={`/api/books/${b.id}/labels.pdf`}
-                      target="_blank"
-                      rel="noreferrer"
+                    <button
+                      type="button"
+                      onClick={() => downloadPdfFile(`/api/books/${b.id}/labels.pdf`, `QR_Labels_Book_${b.id}.pdf`)}
                       className="btn-secondary px-2.5 py-1.5 text-xs"
                       title="Download printable A4 QR accession labels PDF"
                     >
                       <Printer className="h-3.5 w-3.5" /> QR Labels
-                    </a>
+                    </button>
                   </td>
                 </tr>
               ))}

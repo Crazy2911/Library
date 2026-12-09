@@ -10,6 +10,7 @@ export default defineConfig({
       includeAssets: ['icon.svg'],
       workbox: {
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+        navigateFallbackDenylist: [/^\/api\//, /^\/uploads\//],
       },
       manifest: {
         name: 'Smart Library Hub — PVPSIT Central Library',

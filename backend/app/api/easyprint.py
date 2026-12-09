@@ -1,5 +1,5 @@
 from pathlib import Path
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session, selectinload
 
@@ -9,6 +9,7 @@ from app.models import Notification, PrintJob, User
 from app.schemas.schemas import PrintOptionsUpdate, PrintPaymentSubmit
 from app.services.print_service import (
     create_print_job_from_upload,
+    get_or_build_print_pdf_bytes,
     serialize_print_job,
     tesseract_available,
     update_print_job_options,
@@ -108,14 +109,15 @@ def job_download(job_id: int, db: Session = Depends(get_db), user: User = Depend
     job = db.get(PrintJob, job_id)
     if not job or (job.user_id != user.id and user.role != "admin"):
         raise HTTPException(status_code=404, detail="Print job not found")
-    path = ensure_local_file(db, job.output_pdf_path or "")
-    if not path or not path.exists():
-        raise HTTPException(status_code=404, detail="Print-ready PDF missing")
-    safe_stem = Path(job.file_name).stem.replace(" ", "_")
-    return FileResponse(
-        str(path),
+    pdf_bytes = get_or_build_print_pdf_bytes(db, job)
+    safe_stem = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in Path(job.file_name).stem) or "document"
+    return Response(
+        content=pdf_bytes,
         media_type="application/pdf",
-        filename=f"EasyPrint_{job.id}_{safe_stem}.pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="EasyPrint_{job.id}_{safe_stem}.pdf"',
+            "Cache-Control": "no-store",
+        },
     )
 
 

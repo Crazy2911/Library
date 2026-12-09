@@ -1,10 +1,22 @@
+import { useState } from 'react'
 import { CheckCircle2, Download, IndianRupee, Printer } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, formatDateTimeIST } from '../../lib/api'
+import { api, downloadPdfFile, formatDateTimeIST } from '../../lib/api'
 import type { PrintJob } from '../../types'
 
 export function AdminPrintPage() {
   const qc = useQueryClient()
+  const [downloadingId, setDownloadingId] = useState<number | null>(null)
+
+  const handleDownload = async (j: PrintJob) => {
+    setDownloadingId(j.id)
+    try {
+      const safeName = j.file_name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]+/g, '_')
+      await downloadPdfFile(j.download_url, `EasyPrint_${j.id}_${safeName}.pdf`)
+    } finally {
+      setDownloadingId(null)
+    }
+  }
 
   const { data } = useQuery({
     queryKey: ['admin-print-jobs'],
@@ -105,15 +117,15 @@ export function AdminPrintPage() {
                         <Printer className="h-3.5 w-3.5" /> Mark Printed
                       </button>
                     )}
-                    <a
-                      href={j.download_url}
-                      target="_blank"
-                      rel="noreferrer"
+                    <button
+                      type="button"
+                      onClick={() => handleDownload(j)}
+                      disabled={downloadingId === j.id}
                       className="btn-ghost"
-                      title="Open print-ready A4 PDF"
+                      title="Download print-ready A4 PDF"
                     >
-                      <Download className="h-3.5 w-3.5" /> PDF
-                    </a>
+                      <Download className="h-3.5 w-3.5" /> {downloadingId === j.id ? '…' : 'PDF'}
+                    </button>
                   </td>
                 </tr>
               ))}
