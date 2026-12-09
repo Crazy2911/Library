@@ -17,7 +17,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "library_open_hour": 8,
     "library_close_hour": 20,
     "no_show_minutes": 10,
+    "smtp_host": "smtp-relay.brevo.com",
+    "smtp_port": 587,
     "smtp_user": "",
+    "smtp_from_email": "",
     "smtp_from_name": "PVPSIT Central Library",
 }
 

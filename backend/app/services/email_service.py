@@ -1,9 +1,10 @@
-"""Automated and manual due-date reminder emails via Gmail SMTP + full DB audit log."""
+"""Automated and manual due-date reminder emails via Brevo (HTTPS API or SMTP) / Gmail SMTP + full DB audit log."""
 from datetime import date, datetime, timezone
 from email.message import EmailMessage
 import smtplib
 from typing import Any
 
+import httpx
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -12,15 +13,57 @@ from app.models import EmailLog, Loan, Notification
 from app.services.settings_service import get_all_settings
 
 
-def _get_smtp_credentials(db: Session) -> tuple[str, int, str, str, str]:
+def _get_email_credentials(db: Session) -> dict[str, Any]:
     settings = get_settings()
     db_cfg = get_all_settings(db)
-    host = settings.SMTP_HOST
-    port = settings.SMTP_PORT
+    host = (db_cfg.get("smtp_host") or settings.SMTP_HOST or "smtp-relay.brevo.com").strip()
+    try:
+        port = int(db_cfg.get("smtp_port") or settings.SMTP_PORT or 587)
+    except (TypeError, ValueError):
+        port = 587
     user = (db_cfg.get("smtp_user") or settings.SMTP_USER or "").strip()
     password = (db_cfg.get("smtp_password") or settings.SMTP_PASSWORD or "").strip()
+    brevo_api_key = (settings.BREVO_API_KEY or "").strip()
+    if not brevo_api_key and password.startswith("xkeysib-"):
+        brevo_api_key = password
+    from_email = (db_cfg.get("smtp_from_email") or settings.SMTP_FROM_EMAIL or user).strip()
     from_name = (db_cfg.get("smtp_from_name") or settings.SMTP_FROM_NAME or "PVPSIT Central Library").strip()
-    return host, port, user, password, from_name
+    return {
+        "host": host,
+        "port": port,
+        "user": user,
+        "password": password,
+        "brevo_api_key": brevo_api_key,
+        "from_email": from_email,
+        "from_name": from_name,
+    }
+
+
+def _send_via_brevo_https(
+    *,
+    api_key: str,
+    from_email: str,
+    from_name: str,
+    to_email: str,
+    subject: str,
+    body: str,
+) -> None:
+    """Send via Brevo v3 HTTPS API (port 443 — never blocked on Render Free Tier)."""
+    if not from_email:
+        raise ValueError("Set 'Verified Sender Email (From)' in Admin → Settings or SMTP_FROM_EMAIL")
+    resp = httpx.post(
+        "https://api.brevo.com/v3/smtp/email",
+        headers={"api-key": api_key, "content-type": "application/json", "accept": "application/json"},
+        json={
+            "sender": {"name": from_name, "email": from_email},
+            "to": [{"email": to_email}],
+            "subject": subject,
+            "textContent": body,
+        },
+        timeout=15.0,
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"Brevo API error ({resp.status_code}): {resp.text[:280]}")
 
 
 def send_email_logged(
@@ -34,29 +77,49 @@ def send_email_logged(
     email_type: str = "due_reminder",
     triggered_by: str = "admin_manual",
 ) -> EmailLog:
-    """Attempt real SMTP delivery if configured; always record in email_log so demos never fail."""
-    host, port, smtp_user, smtp_password, from_name = _get_smtp_credentials(db)
+    """Attempt real email delivery via Brevo HTTPS API or SMTP; always record in email_log."""
+    creds = _get_email_credentials(db)
     status = "logged"
     error_msg: str | None = None
 
-    if smtp_user and smtp_password:
+    if creds["brevo_api_key"]:
+        try:
+            _send_via_brevo_https(
+                api_key=creds["brevo_api_key"],
+                from_email=creds["from_email"],
+                from_name=creds["from_name"],
+                to_email=recipient_email,
+                subject=subject,
+                body=body,
+            )
+            status = "sent"
+        except Exception as exc:
+            status = "failed"
+            error_msg = str(exc)[:400]
+    elif creds["user"] and creds["password"]:
         msg = EmailMessage()
         msg["Subject"] = subject
-        msg["From"] = f"{from_name} <{smtp_user}>"
+        msg["From"] = f"{creds['from_name']} <{creds['from_email'] or creds['user']}>"
         msg["To"] = recipient_email
         msg.set_content(body)
         try:
-            with smtplib.SMTP(host, port, timeout=12) as server:
-                server.ehlo()
-                server.starttls()
-                server.login(smtp_user, smtp_password)
-                server.send_message(msg)
+            if creds["port"] == 465:
+                with smtplib.SMTP_SSL(creds["host"], creds["port"], timeout=15) as server:
+                    server.login(creds["user"], creds["password"])
+                    server.send_message(msg)
+            else:
+                with smtplib.SMTP(creds["host"], creds["port"], timeout=15) as server:
+                    server.ehlo()
+                    server.starttls()
+                    server.ehlo()
+                    server.login(creds["user"], creds["password"])
+                    server.send_message(msg)
             status = "sent"
         except Exception as exc:
             status = "failed"
             error_msg = str(exc)[:400]
     else:
-        error_msg = "SMTP not configured — logged in-app for demo (configure Gmail App Password in Admin → Settings)"
+        error_msg = "Email not configured — logged in-app (add Brevo API/SMTP key in Admin → Settings)"
 
     log = EmailLog(
         user_id=user_id,

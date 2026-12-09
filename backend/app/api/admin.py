@@ -12,6 +12,7 @@ from app.core.deps import require_admin
 from app.core.security import hash_password
 from app.models import Book, EmailLog, StoredFile, User
 from app.schemas.schemas import SettingsUpdate, UserCreate
+from app.services.email_service import send_email_logged
 from app.services.settings_service import get_all_settings, set_settings
 from app.services.storage_service import save_file
 
@@ -21,18 +22,51 @@ router = APIRouter(prefix="/api/admin", tags=["admin"])
 @router.get("/settings")
 def get_settings_api(db: Session = Depends(get_db), _: User = Depends(require_admin)):
     cfg = get_all_settings(db)
+    env = get_settings()
     # Never leak raw SMTP password back to the browser
     safe = {k: v for k, v in cfg.items() if k != "smtp_password"}
-    safe["smtp_password_configured"] = bool(cfg.get("smtp_password") or get_settings().SMTP_PASSWORD)
+    safe["smtp_password_configured"] = bool(cfg.get("smtp_password") or env.SMTP_PASSWORD or env.BREVO_API_KEY)
     return safe
 
 
 @router.put("/settings")
 def update_settings_api(payload: SettingsUpdate, db: Session = Depends(get_db), _: User = Depends(require_admin)):
     updated = set_settings(db, payload.updates)
+    env = get_settings()
     safe = {k: v for k, v in updated.items() if k != "smtp_password"}
-    safe["smtp_password_configured"] = bool(updated.get("smtp_password") or get_settings().SMTP_PASSWORD)
+    safe["smtp_password_configured"] = bool(updated.get("smtp_password") or env.SMTP_PASSWORD or env.BREVO_API_KEY)
     return safe
+
+
+@router.post("/test-email")
+def send_test_email(
+    payload: dict,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    to_email = str(payload.get("to_email") or "").strip()
+    if not to_email or "@" not in to_email:
+        raise HTTPException(status_code=400, detail="Enter a valid recipient email address")
+    log = send_email_logged(
+        db,
+        user_id=admin.id,
+        loan_id=None,
+        recipient_email=to_email,
+        subject="[PVPSIT Library] Live Email Configuration Test",
+        body=(
+            "Hello!\n\n"
+            "This test email confirms your Brevo / SMTP configuration for PVPSIT Smart Library Hub is working live.\n\n"
+            "— PVPSIT Central Library"
+        ),
+        email_type="due_reminder",
+        triggered_by="admin_manual",
+    )
+    return {
+        "status": log.status,
+        "recipient_email": log.recipient_email,
+        "error": log.error,
+        "email_log_id": log.id,
+    }
 
 
 @router.post("/upload-upi-qr")

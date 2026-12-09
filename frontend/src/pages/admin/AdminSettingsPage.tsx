@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Database, RefreshCw, Save, ShieldCheck, Upload } from 'lucide-react'
+import { Database, Mail, RefreshCw, Save, ShieldCheck, Upload } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../lib/api'
 
@@ -7,6 +7,7 @@ export function AdminSettingsPage() {
   const qc = useQueryClient()
   const [form, setForm] = useState<any>(null)
   const [smtpPassword, setSmtpPassword] = useState('')
+  const [testEmail, setTestEmail] = useState('')
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
 
   const { data } = useQuery({
@@ -42,7 +43,10 @@ export function AdminSettingsPage() {
         upi_vpa: form.upi_vpa,
         upi_payee_name: form.upi_payee_name,
         no_show_minutes: Number(form.no_show_minutes),
+        smtp_host: form.smtp_host || 'smtp-relay.brevo.com',
+        smtp_port: Number(form.smtp_port || 587),
         smtp_user: form.smtp_user,
+        smtp_from_email: form.smtp_from_email,
         smtp_from_name: form.smtp_from_name,
         borrow_limit: {
           student: Number(form.borrow_limit?.student ?? 3),
@@ -63,6 +67,23 @@ export function AdminSettingsPage() {
       setSmtpPassword('')
       setMsg({ ok: true, text: 'Settings saved!' })
       qc.invalidateQueries({ queryKey: ['admin-settings'] })
+    },
+    onError: (e: any) => setMsg({ ok: false, text: e.message }),
+  })
+
+  const testEmailMut = useMutation({
+    mutationFn: () =>
+      api<{ status: string; recipient_email: string; error?: string }>('/api/admin/test-email', {
+        method: 'POST',
+        body: JSON.stringify({ to_email: testEmail.trim() }),
+      }),
+    onSuccess: (res) => {
+      if (res.status === 'sent') {
+        setMsg({ ok: true, text: `Live test email SENT to ${res.recipient_email}! Check your inbox.` })
+      } else {
+        setMsg({ ok: false, text: `Email ${res.status}: ${res.error || 'Check Brevo/SMTP credentials'}` })
+      }
+      qc.invalidateQueries({ queryKey: ['admin-emails'] })
     },
     onError: (e: any) => setMsg({ ok: false, text: e.message }),
   })
@@ -141,28 +162,82 @@ export function AdminSettingsPage() {
             </div>
           </div>
 
-          <h2 className="border-t border-slate-100 pt-4 text-sm font-bold text-slate-900">Gmail SMTP (Due-Date Automation)</h2>
+          <h2 className="border-t border-slate-100 pt-4 text-sm font-bold text-slate-900">
+            Email Delivery — Brevo (Recommended) or Gmail SMTP
+          </h2>
           <div className="space-y-3 text-xs">
+            <div className="grid grid-cols-3 gap-2">
+              <div className="col-span-2">
+                <label className="mb-1 block font-semibold text-slate-600">SMTP Host</label>
+                <input
+                  value={form.smtp_host || 'smtp-relay.brevo.com'}
+                  onChange={(e) => setForm({ ...form, smtp_host: e.target.value })}
+                  placeholder="smtp-relay.brevo.com"
+                  className="input text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-slate-600">Port</label>
+                <input
+                  type="number"
+                  value={form.smtp_port ?? 587}
+                  onChange={(e) => setForm({ ...form, smtp_port: e.target.value })}
+                  className="input text-xs"
+                />
+              </div>
+            </div>
             <div>
-              <label className="mb-1 block font-semibold text-slate-600">Gmail Sender Address</label>
+              <label className="mb-1 block font-semibold text-slate-600">
+                Verified Sender Email (From)
+              </label>
               <input
-                value={form.smtp_user || ''}
-                onChange={(e) => setForm({ ...form, smtp_user: e.target.value })}
-                placeholder="library.pvpsit@gmail.com"
+                value={form.smtp_from_email || ''}
+                onChange={(e) => setForm({ ...form, smtp_from_email: e.target.value })}
+                placeholder="your-verified-email@gmail.com"
                 className="input text-xs"
               />
             </div>
             <div>
               <label className="mb-1 block font-semibold text-slate-600">
-                16-Char Gmail App Password {form.smtp_password_configured && <span className="text-emerald-700">(Configured ✓)</span>}
+                SMTP Login / User <span className="font-normal text-slate-400">(optional if using Brevo xkeysib- API key)</span>
+              </label>
+              <input
+                value={form.smtp_user || ''}
+                onChange={(e) => setForm({ ...form, smtp_user: e.target.value })}
+                placeholder="e.g. 8a12b3001@smtp-brevo.com"
+                className="input text-xs"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-slate-600">
+                Brevo API Key (xkeysib-…) or SMTP Key / Password{' '}
+                {form.smtp_password_configured && <span className="text-emerald-700">(Configured ✓)</span>}
               </label>
               <input
                 type="password"
                 value={smtpPassword}
                 onChange={(e) => setSmtpPassword(e.target.value)}
-                placeholder="Leave blank to keep existing"
+                placeholder="Paste Brevo xkeysib-... or xsmtpsib-... key"
                 className="input text-xs"
               />
+            </div>
+            <div className="flex gap-2 pt-1">
+              <input
+                type="email"
+                value={testEmail}
+                onChange={(e) => setTestEmail(e.target.value)}
+                placeholder="Send test email to…"
+                className="input flex-1 py-2 text-xs"
+              />
+              <button
+                type="button"
+                onClick={() => testEmailMut.mutate()}
+                disabled={!testEmail.trim() || testEmailMut.isPending}
+                className="btn-secondary shrink-0 py-2 text-xs"
+                title="Save settings first, then send a live test email"
+              >
+                <Mail className="h-3.5 w-3.5" /> {testEmailMut.isPending ? 'Sending…' : 'Send Test'}
+              </button>
             </div>
           </div>
         </div>
