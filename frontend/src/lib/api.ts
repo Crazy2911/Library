@@ -1,0 +1,61 @@
+export class ApiError extends Error {
+  status: number
+  constructor(message: string, status: number) {
+    super(message)
+    this.status = status
+  }
+}
+
+export async function api<T = any>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers || {})
+  if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json')
+  }
+
+  const res = await fetch(path, {
+    ...init,
+    headers,
+    credentials: 'include',
+  })
+
+  if (!res.ok) {
+    if (res.status === 401 && !path.startsWith('/api/auth/')) {
+      window.dispatchEvent(new CustomEvent('slh:unauthorized'))
+    }
+    let detail = `Request failed (${res.status})`
+    try {
+      const data = await res.json()
+      detail = data.detail || data.message || detail
+    } catch {
+      // ignore non-json error
+    }
+    throw new ApiError(detail, res.status)
+  }
+
+  const ct = res.headers.get('content-type') || ''
+  if (ct.includes('application/json')) {
+    return (await res.json()) as T
+  }
+  return (await res.text()) as unknown as T
+}
+
+export function formatDateIST(iso: string | Date): string {
+  const d = typeof iso === 'string' ? new Date(iso) : iso
+  return d.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'Asia/Kolkata',
+  })
+}
+
+export function formatDateTimeIST(iso: string | Date): string {
+  const d = typeof iso === 'string' ? new Date(iso) : iso
+  return d.toLocaleString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone: 'Asia/Kolkata',
+  })
+}

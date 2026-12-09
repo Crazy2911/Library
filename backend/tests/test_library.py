@@ -1,0 +1,361 @@
+"""End-to-end automated verification of Smart Library Hub database constraints & business rules."""
+import io
+import os
+import threading
+import time
+from datetime import date, datetime, timedelta, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import sessionmaker
+
+# Configure isolated test DB before importing app modules
+os.environ["DATABASE_URL"] = "sqlite:///./data/test_smart_library.db"
+os.environ["DEMO_MODE"] = "true"
+
+from app.core.database import Base, get_db  # noqa: E402
+from app.core.security import hash_password  # noqa: E402
+from app.main import app  # noqa: E402
+from app.models import BookCopy, EmailLog, Loan, Seat, SeatBooking, User  # noqa: E402
+from app.services.attendance_service import scan_kiosk_attendance  # noqa: E402
+from app.services.catalog_service import create_book_with_copies, search_books  # noqa: E402
+from app.services.circulation_service import (  # noqa: E402
+    approve_book_request,
+    compute_loan_metrics,
+    create_book_request,
+    return_loan,
+)
+from app.services.email_service import run_daily_due_reminder_job, send_due_reminder  # noqa: E402
+from app.services.print_service import calculate_print_cost  # noqa: E402
+from app.services.qr_service import create_kiosk_token, verify_kiosk_token  # noqa: E402
+from app.services.seat_service import book_seats, create_seat_block, release_stale_bookings  # noqa: E402
+from app.services.settings_service import DEFAULT_SETTINGS, set_settings  # noqa: E402
+
+TEST_DB_PATH = os.path.abspath("./data/test_smart_library.db")
+TEST_ENGINE = create_engine(
+    f"sqlite:///{TEST_DB_PATH}",
+    connect_args={"check_same_thread": False, "timeout": 30},
+)
+
+
+@event.listens_for(TEST_ENGINE, "connect")
+def _sqlite_pragmas(conn, _):
+    cur = conn.cursor()
+    cur.execute("PRAGMA foreign_keys=ON;")
+    cur.execute("PRAGMA journal_mode=WAL;")
+    cur.execute("PRAGMA busy_timeout=30000;")
+    cur.close()
+
+
+TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=TEST_ENGINE)
+
+
+@pytest.fixture(autouse=True)
+def reset_db():
+    Base.metadata.drop_all(bind=TEST_ENGINE)
+    Base.metadata.create_all(bind=TEST_ENGINE)
+    db = TestingSessionLocal()
+    set_settings(db, DEFAULT_SETTINGS)
+    db.close()
+
+    def _override_get_db():
+        s = TestingSessionLocal()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    app.dependency_overrides[get_db] = _override_get_db
+    yield
+    app.dependency_overrides.clear()
+
+
+def _make_user(db, roll: str, role: str = "student", dept: str = "CSE") -> User:
+    u = User(
+        roll_no=roll,
+        name=f"User {roll}",
+        email=f"{roll.lower()}@pvpsit.ac.in",
+        role=role,
+        department=dept,
+        password_hash=hash_password("pass123"),
+    )
+    db.add(u)
+    db.commit()
+    db.refresh(u)
+    return u
+
+
+def test_fuzzy_search_and_book_creation():
+    db = TestingSessionLocal()
+    create_book_with_copies(
+        db,
+        {
+            "title": "Operating System Concepts",
+            "author": "Abraham Silberschatz",
+            "subject": "CSE",
+            "rack_no": 1,
+            "column_no": 2,
+            "total_copies": 3,
+        },
+    )
+    # Typo-tolerant query ("operating systm")
+    res = search_books(db, q="operating systm")
+    assert res["total"] == 1
+    assert res["items"][0]["title"] == "Operating System Concepts"
+    assert res["items"][0]["available_copies"] == 3
+    db.close()
+
+
+def test_circulation_borrow_limit_last_copy_and_fines():
+    db = TestingSessionLocal()
+    admin = _make_user(db, "ADM1", "admin", "LIB")
+    s1 = _make_user(db, "S001", "student", "CSE")
+    s2 = _make_user(db, "S002", "student", "CSE")
+    fac = _make_user(db, "FAC1", "faculty", "CSE")
+
+    # Single-copy book
+    book = create_book_with_copies(
+        db,
+        {"title": "CLRS Algorithms", "author": "Cormen", "subject": "CSE", "rack_no": 1, "column_no": 1, "total_copies": 1},
+    )
+
+    r1 = create_book_request(db, s1, book.id)
+    r2 = create_book_request(db, s2, book.id)
+
+    # Duplicate pending request by same user must fail
+    with pytest.raises(ValueError, match="pending request"):
+        create_book_request(db, s1, book.id)
+
+    # First approval takes the last copy
+    loan = approve_book_request(db, r1.id, admin)
+    assert loan.due_date == date.today() + timedelta(days=30)
+
+    # Second approval fails cleanly because no copy remains
+    with pytest.raises(ValueError, match="No available copies"):
+        approve_book_request(db, r2.id, admin)
+
+    # Fine calculation edge cases: due 5 days ago -> ₹5 fine
+    loan.due_date = date.today() - timedelta(days=5)
+    db.commit()
+    m = compute_loan_metrics(loan, fine_per_day=1)
+    assert m["status"] == "overdue"
+    assert m["days_overdue"] == 5
+    assert m["fine_outstanding"] == 5
+
+    # Return copy -> copy available again
+    returned = return_loan(db, loan_id=loan.id, accession_no=None, actor=admin)
+    assert returned.returned_at is not None
+    assert returned.copy.status == "available"
+
+    # Faculty gets higher borrow limit (5) and 45-day loan period
+    r_fac = create_book_request(db, fac, book.id)
+    fac_loan = approve_book_request(db, r_fac.id, admin)
+    assert fac_loan.due_date == date.today() + timedelta(days=45)
+    db.close()
+
+
+def test_due_reminder_3_days_job_and_manual_trigger():
+    db = TestingSessionLocal()
+    admin = _make_user(db, "ADM2", "admin", "LIB")
+    s1 = _make_user(db, "S101", "student", "CSE")
+
+    b1 = create_book_with_copies(db, {"title": "Book Due In 3 Days", "author": "A", "subject": "CSE", "rack_no": 1, "column_no": 1, "total_copies": 2})
+    b2 = create_book_with_copies(db, {"title": "Book Due In 10 Days", "author": "B", "subject": "CSE", "rack_no": 1, "column_no": 2, "total_copies": 2})
+
+    c1 = db.query(BookCopy).filter(BookCopy.book_id == b1.id).first()
+    c2 = db.query(BookCopy).filter(BookCopy.book_id == b2.id).first()
+
+    loan_3d = Loan(copy_id=c1.id, user_id=s1.id, due_date=date.today() + timedelta(days=3), issued_by=admin.id)
+    loan_10d = Loan(copy_id=c2.id, user_id=s1.id, due_date=date.today() + timedelta(days=10), issued_by=admin.id)
+    db.add_all([loan_3d, loan_10d])
+    db.commit()
+
+    # Daily job should only trigger for loan_3d
+    res = run_daily_due_reminder_job(db)
+    assert res["checked"] == 1
+    assert res["processed"] == 1
+
+    # Running again same day does NOT duplicate auto email (dedup index)
+    run_daily_due_reminder_job(db)
+    auto_logs = db.query(EmailLog).filter(EmailLog.triggered_by == "auto").all()
+    assert len(auto_logs) == 1
+
+    # Admin manual button uses exact same function and creates an admin_manual log
+    man = send_due_reminder(db, loan_3d.id, triggered_by="admin_manual")
+    assert man["triggered_by"] == "admin_manual"
+    assert db.query(EmailLog).count() == 2
+    db.close()
+
+
+def test_concurrent_seat_double_booking_prevented():
+    db = TestingSessionLocal()
+    s1 = _make_user(db, "ST1", "student", "CSE")
+    s2 = _make_user(db, "ST2", "student", "IT")
+    s1_id, s2_id = s1.id, s2.id
+    seats = create_seat_block(db, "Ground Floor", "Block A", "general", 1, 2)
+    seat_id = seats[0].id
+    db.close()
+
+    slot_start = datetime.now(timezone.utc) + timedelta(hours=1)
+    slot_end = slot_start + timedelta(hours=2)
+
+    outcomes: list[str] = []
+    barrier = threading.Barrier(2)
+
+    def _attempt(uid: int):
+        sess = TestingSessionLocal()
+        try:
+            u = sess.get(User, uid)
+            sess.commit()  # close read txn before barrier so atomic_write_lock can BEGIN IMMEDIATE cleanly
+            barrier.wait()
+            book_seats(sess, u, [seat_id], slot_start, slot_end)
+            outcomes.append("ok")
+        except ValueError:
+            outcomes.append("conflict")
+        finally:
+            sess.close()
+
+    t1 = threading.Thread(target=_attempt, args=(s1_id,))
+    t2 = threading.Thread(target=_attempt, args=(s2_id,))
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+
+    assert outcomes.count("ok") == 1
+    assert outcomes.count("conflict") == 1
+
+
+def test_seat_no_show_auto_release():
+    db = TestingSessionLocal()
+    s1 = _make_user(db, "NS1", "student", "ECE")
+    seats = create_seat_block(db, "Ground Floor", "Quiet", "quiet", 1, 1)
+    past_start = datetime.now(timezone.utc) - timedelta(minutes=25)
+    past_end = past_start + timedelta(hours=2)
+    bks = book_seats(db, s1, [seats[0].id], past_start, past_end)
+    assert bks[0].status == "confirmed"
+
+    res = release_stale_bookings(db)
+    assert res["no_show_released"] == 1
+    db.refresh(bks[0])
+    assert bks[0].status == "no_show"
+    db.close()
+
+
+def test_kiosk_attendance_token_expiry_and_toggle():
+    db = TestingSessionLocal()
+    s1 = _make_user(db, "AT1", "student", "CSE")
+    base_ts = int(time.time())
+
+    tok_info = create_kiosk_token("MAIN-KIOSK", step_seconds=30, now_ts=base_ts)
+    # Valid now
+    valid, _ = verify_kiosk_token(tok_info["token"], step_seconds=30, now_ts=base_ts + 25)
+    assert valid is True
+    # Expired 90 seconds later (screenshot replay rejected)
+    valid_old, err = verify_kiosk_token(tok_info["token"], step_seconds=30, now_ts=base_ts + 95)
+    assert valid_old is False
+    assert "expired" in err.lower()
+
+    # Scan 1 -> entry
+    r_in = scan_kiosk_attendance(db, s1, tok_info["token"], now_ts=base_ts)
+    assert r_in["action"] == "entry"
+
+    # Immediate re-scan rejected by cooldown
+    with pytest.raises(ValueError, match="Already checked IN"):
+        scan_kiosk_attendance(db, s1, tok_info["token"], now_ts=base_ts + 10)
+
+    # Scan 2 after cooldown -> exit
+    tok2 = create_kiosk_token("MAIN-KIOSK", step_seconds=30, now_ts=base_ts + 600)
+    r_out = scan_kiosk_attendance(db, s1, tok2["token"], now_ts=base_ts + 600)
+    assert r_out["action"] == "exit"
+    assert r_out["duration_minutes"] == 10
+    db.close()
+
+
+def test_easyprint_pricing_formula_and_upload_api():
+    # Single-sided 10 pages B/W -> 10 sheets × ₹2 = ₹20
+    c1 = calculate_print_cost(10, "single", False, 1, 1, price_bw=2, price_color=10)
+    assert c1["sheets"] == 10 and c1["cost"] == 20
+
+    # Double-sided 10 pages B/W -> 5 physical A4 sheets × ₹2 = ₹10 (flat ₹2/sheet!)
+    c2 = calculate_print_cost(10, "double", False, 1, 1, price_bw=2, price_color=10)
+    assert c2["sheets"] == 5 and c2["cost"] == 10
+
+    # 2 pages-per-sheet, double-sided, 12 pages, 2 copies -> ceil(12/4)=3 * 2 = 6 sheets × ₹10 colour = ₹60
+    c3 = calculate_print_cost(12, "double", True, 2, 2, price_bw=2, price_color=10)
+    assert c3["sheets"] == 6 and c3["cost"] == 60
+
+    # End-to-end upload + OpenCV + PDF output via FastAPI TestClient
+    db = TestingSessionLocal()
+    _make_user(db, "EP1", "student", "CSE")
+    db.close()
+
+    client = TestClient(app, base_url="https://testserver")
+    resp = client.post("/api/auth/login", json={"identifier": "EP1", "password": "pass123"})
+    assert resp.status_code == 200
+
+    # Create a synthetic document photo PNG
+    img = Image.new("RGB", (400, 520), color=(245, 245, 240))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    buf.seek(0)
+
+    up = client.post("/api/print/jobs", files={"file": ("notes_page.png", buf.read(), "image/png")})
+    assert up.status_code == 200
+    job = up.json()
+    assert job["cost"] == 2
+    assert job["sheets"] == 1
+
+    dl = client.get(job["download_url"])
+    assert dl.status_code == 200
+    assert dl.headers["content-type"] == "application/pdf"
+    assert dl.content[:4] == b"%PDF"
+
+
+def test_stateless_cloud_file_persistence_and_health():
+    """Verify uploaded covers, UPI QRs, and EasyPrint PDFs survive local disk wipe via DB blob store."""
+    from pathlib import Path
+    from app.core.config import get_settings
+
+    db = TestingSessionLocal()
+    _make_user(db, "ADM9", "admin", "LIB")
+    db.close()
+
+    client = TestClient(app, base_url="https://testserver")
+
+    # 1. Health check reports DB OK + db-backed persistent storage
+    h = client.get("/api/health")
+    assert h.status_code == 200
+    assert h.json()["database_ok"] is True
+    assert h.json()["storage"] == "db_backed_persistent"
+
+    # 2. Login over simulated HTTPS proxy -> cookie must have Secure flag
+    login_resp = client.post(
+        "/api/auth/login",
+        json={"identifier": "ADM9", "password": "pass123"},
+        headers={"x-forwarded-proto": "https"},
+    )
+    assert login_resp.status_code == 200
+    set_cookie = login_resp.headers.get("set-cookie", "")
+    assert "Secure" in set_cookie and "HttpOnly" in set_cookie
+
+    # 3. Upload a UPI QR image, wipe it from local disk, verify /uploads/... still serves it from DB!
+    img = Image.new("RGB", (120, 120), color=(250, 204, 21))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    up = client.post("/api/admin/upload-upi-qr", files={"file": ("upi.png", buf.getvalue(), "image/png")})
+    assert up.status_code == 200
+    qr_url = up.json()["upi_qr_image_url"]  # /uploads/qr/upi_qr_xxxx.png
+
+    rel = qr_url.replace("/uploads/", "", 1)
+    disk_file = get_settings().upload_dir / rel
+    assert disk_file.exists()
+    disk_file.unlink()  # Simulate ephemeral container restart wiping local filesystem
+    assert not disk_file.exists()
+
+    fetched = client.get(qr_url)
+    assert fetched.status_code == 200
+    assert fetched.content[:8] == b"\x89PNG\r\n\x1a\n"
+    assert disk_file.exists()  # Re-hydrated into local disk cache automatically!

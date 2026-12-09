@@ -1,0 +1,135 @@
+from contextlib import asynccontextmanager
+import logging
+
+from fastapi import Depends, FastAPI, HTTPException, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from app.api import (
+    admin,
+    analytics,
+    attendance,
+    auth,
+    books,
+    chat,
+    circulation,
+    easyprint,
+    notifications,
+    papers,
+    seats,
+    todos,
+)
+from app.core.config import REPO_ROOT, get_settings
+from app.core.database import Base, SessionLocal, engine, get_db
+from app.jobs.scheduler import start_scheduler, stop_scheduler
+from app.models import Book, User
+from app.services.storage_service import read_file_bytes
+import app.models  # noqa: F401
+
+logger = logging.getLogger("slh.main")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    cfg = get_settings()
+    Base.metadata.create_all(bind=engine)
+
+    # Auto-seed once on brand-new empty deployments (Render/Railway/Docker first boot)
+    if cfg.AUTO_SEED:
+        db = SessionLocal()
+        try:
+            if db.query(User).count() == 0:
+                logger.info("Empty database detected — running initial seed...")
+                from app.seed.seed import seed_database
+                db.close()
+                seed_database(reset=False)
+        finally:
+            db.close()
+
+    if cfg.ENABLE_SCHEDULER:
+        start_scheduler()
+    yield
+    stop_scheduler()
+
+
+settings = get_settings()
+app = FastAPI(title=settings.APP_NAME, version="1.0.0", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origin_list,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Register API routers
+app.include_router(auth.router)
+app.include_router(books.router)
+app.include_router(circulation.router)
+app.include_router(seats.router)
+app.include_router(attendance.router)
+app.include_router(easyprint.router)
+app.include_router(analytics.router)
+app.include_router(chat.router)
+app.include_router(todos.router)
+app.include_router(notifications.router)
+app.include_router(papers.router)
+app.include_router(admin.router)
+
+
+@app.get("/api/health")
+def health(db: Session = Depends(get_db)):
+    try:
+        db.execute(text("SELECT 1"))
+        db_ok = True
+        books_count = db.query(Book).count()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}")
+    return {
+        "status": "ok",
+        "app": settings.APP_NAME,
+        "env": settings.APP_ENV,
+        "database_ok": db_ok,
+        "database_dialect": engine.dialect.name,
+        "storage": "db_backed_persistent",
+        "scheduler_enabled": settings.ENABLE_SCHEDULER,
+        "books_count": books_count,
+    }
+
+
+@app.get("/uploads/{file_key:path}")
+def serve_upload(file_key: str, db: Session = Depends(get_db)):
+    """Serve uploaded covers / UPI QR from disk cache with automatic DB blob fallback."""
+    try:
+        res = read_file_bytes(db, file_key)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid path")
+    if res is None:
+        raise HTTPException(status_code=404, detail="File not found")
+    data, content_type = res
+    return Response(
+        content=data,
+        media_type=content_type,
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+# Single-origin production mode: serve built React PWA if frontend/dist exists
+FRONTEND_DIST = REPO_ROOT / "frontend" / "dist"
+if FRONTEND_DIST.exists():
+    assets_dir = FRONTEND_DIST / "assets"
+    if assets_dir.exists():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+    @app.get("/{full_path:path}")
+    def serve_spa(full_path: str):
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="API endpoint not found")
+        candidate = (FRONTEND_DIST / full_path).resolve()
+        if full_path and FRONTEND_DIST.resolve() in candidate.parents and candidate.is_file():
+            return FileResponse(str(candidate))
+        return FileResponse(str(FRONTEND_DIST / "index.html"))

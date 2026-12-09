@@ -1,0 +1,43 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-library}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-library_secret_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-smart_library}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-library} -d ${POSTGRES_DB:-smart_library}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${PORT:-8000}:8000"
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-library}:${POSTGRES_PASSWORD:-library_secret_pass}@postgres:5432/${POSTGRES_DB:-smart_library}
+      SECRET_KEY: ${SECRET_KEY:-change-me-to-a-64-char-random-secret}
+      DEMO_MODE: ${DEMO_MODE:-true}
+      AUTO_SEED: ${AUTO_SEED:-true}
+      ENABLE_SCHEDULER: ${ENABLE_SCHEDULER:-true}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-PVPSIT Central Library}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    volumes:
+      - uploads_cache:/app/backend/uploads
+
+volumes:
+  pgdata:
+  uploads_cache:

@@ -1,0 +1,135 @@
+import { useState } from 'react'
+import { Plus, Search, Upload } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { api } from '../../lib/api'
+
+export function AdminUsersPage() {
+  const qc = useQueryClient()
+  const [q, setQ] = useState('')
+  const [roleFilter, setRoleFilter] = useState('all')
+  const [form, setForm] = useState({ roll_no: '', name: '', email: '', role: 'student', department: 'CSE', password: 'student123' })
+  const [banner, setBanner] = useState<{ ok: boolean; text: string } | null>(null)
+
+  const { data } = useQuery({
+    queryKey: ['admin-users', q, roleFilter],
+    queryFn: () => api<{ items: any[] }>(`/api/admin/users?q=${encodeURIComponent(q)}&role=${roleFilter}`),
+  })
+
+  const createMut = useMutation({
+    mutationFn: () => api('/api/admin/users', { method: 'POST', body: JSON.stringify(form) }),
+    onSuccess: () => {
+      setBanner({ ok: true, text: `Added member ${form.name} (${form.roll_no}).` })
+      setForm({ roll_no: '', name: '', email: '', role: 'student', department: 'CSE', password: 'student123' })
+      qc.invalidateQueries({ queryKey: ['admin-users'] })
+    },
+    onError: (e: any) => setBanner({ ok: false, text: e.message }),
+  })
+
+  const importCsv = async (file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    try {
+      const res = await api<{ created: number; skipped: number }>('/api/admin/users/import-csv', { method: 'POST', body: fd })
+      setBanner({ ok: true, text: `CSV import complete: ${res.created} created, ${res.skipped} skipped.` })
+      qc.invalidateQueries({ queryKey: ['admin-users'] })
+    } catch (e: any) {
+      setBanner({ ok: false, text: e.message })
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="font-serif text-3xl font-bold text-[#1F1A11]">Members Directory & CSV Import</h1>
+          <p className="mt-0.5 text-xs text-[#786B53]">Manage Students, Faculty, and Library Admins · CSV columns: roll_no,name,email,department,role,password</p>
+        </div>
+        <label
+          className="btn-secondary cursor-pointer text-xs"
+          title="Bulk import students or faculty from CSV"
+        >
+          <Upload className="h-4 w-4" /> Import CSV
+          <input type="file" accept=".csv" className="hidden" onChange={(e) => e.target.files?.[0] && importCsv(e.target.files[0])} />
+        </label>
+      </div>
+
+      {banner && (
+        <div className={`rounded-xl px-4 py-2.5 text-xs font-semibold ${banner.ok ? 'bg-emerald-50 text-emerald-800' : 'bg-rose-50 text-rose-700'}`}>
+          {banner.text}
+        </div>
+      )}
+
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          createMut.mutate()
+        }}
+        className="card grid grid-cols-1 gap-3 p-4 sm:grid-cols-3 lg:grid-cols-6"
+      >
+        <input required value={form.roll_no} onChange={(e) => setForm({ ...form, roll_no: e.target.value })} placeholder="Roll No *" className="input py-2 text-xs" />
+        <input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Full Name *" className="input py-2 text-xs" />
+        <input required type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="Email *" className="input py-2 text-xs" />
+        <input required value={form.department} onChange={(e) => setForm({ ...form, department: e.target.value })} placeholder="Dept (CSE)" className="input py-2 text-xs" />
+        <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })} className="input py-2 text-xs">
+          <option value="student">Student</option>
+          <option value="faculty">Faculty</option>
+          <option value="admin">Admin</option>
+        </select>
+        <button type="submit" className="btn-primary py-2 text-xs">
+          <Plus className="h-4 w-4" /> Add Member
+        </button>
+      </form>
+
+      <div className="card p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex gap-1.5">
+            {['all', 'student', 'faculty', 'admin'].map((r) => (
+              <button
+                key={r}
+                onClick={() => setRoleFilter(r)}
+                className={`rounded-full px-3.5 py-1.5 text-xs font-bold capitalize ${
+                  roleFilter === r ? 'bg-[#FACC15] text-[#1F1A11]' : 'bg-[#FFFBEB] border border-amber-200 text-[#5C513D]'
+                }`}
+              >
+                {r}
+              </button>
+            ))}
+          </div>
+          <div className="relative w-64">
+            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search roll, name, email…" className="input py-2 pl-9 text-xs" />
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-slate-100 text-[11px] uppercase text-slate-400">
+              <tr>
+                <th className="pb-2">Roll / ID</th>
+                <th className="pb-2">Name</th>
+                <th className="pb-2">Email</th>
+                <th className="pb-2">Department</th>
+                <th className="pb-2">Role</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {(data?.items || []).map((u) => (
+                <tr key={u.id}>
+                  <td className="py-2.5 font-mono font-bold text-slate-800">{u.roll_no}</td>
+                  <td className="py-2.5 font-semibold text-slate-900">{u.name}</td>
+                  <td className="py-2.5 text-slate-600">{u.email}</td>
+                  <td className="py-2.5">{u.department}</td>
+                  <td className="py-2.5">
+                    <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-bold uppercase text-slate-700">
+                      {u.role}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  )
+}

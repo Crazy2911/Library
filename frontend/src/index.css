@@ -1,0 +1,75 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    background-color: #FFFDF5;
+    background-image:
+      radial-gradient(ellipse 80% 45% at 50% -10%, rgba(254, 240, 138, 0.55), transparent 70%),
+      radial-gradient(ellipse 40% 30% at 95% 15%, rgba(253, 224, 71, 0.25), transparent 60%);
+    background-attachment: fixed;
+    color: #1F1A11;
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  }
+}
+
+@layer components {
+  .card {
+    @apply bg-white/95 rounded-3xl border border-amber-200/70 shadow-[0_6px_24px_-10px_rgba(180,130,20,0.14)];
+  }
+
+  .card-warm {
+    @apply bg-[#FFFBEB] rounded-3xl border border-amber-200/80 shadow-[0_6px_24px_-10px_rgba(180,130,20,0.12)];
+  }
+
+  /* High-signal tinted state cards */
+  .card-danger {
+    @apply bg-rose-50/80 rounded-3xl border border-rose-200/90 shadow-[0_6px_24px_-10px_rgba(190,18,60,0.14)];
+  }
+
+  .card-success {
+    @apply bg-emerald-50/75 rounded-3xl border border-emerald-200/90 shadow-[0_6px_24px_-10px_rgba(5,150,105,0.12)];
+  }
+
+  .card-info {
+    @apply bg-sky-50/75 rounded-3xl border border-sky-200/90 shadow-[0_6px_24px_-10px_rgba(2,132,199,0.12)];
+  }
+
+  .card-warning {
+    @apply bg-amber-50/90 rounded-3xl border border-amber-300/90 shadow-[0_6px_24px_-10px_rgba(217,119,6,0.14)];
+  }
+
+  /* Strictly ONE primary gold CTA per surface */
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-2xl bg-[#FACC15] px-4 py-2.5 text-sm font-bold text-[#1F1A11] shadow-[0_4px_14px_-4px_rgba(234,179,8,0.55)] hover:bg-[#F5B800] active:scale-[0.98] transition disabled:opacity-50 disabled:pointer-events-none;
+  }
+
+  /* Outlined secondary actions */
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-2xl bg-white border border-amber-200/90 px-4 py-2.5 text-sm font-semibold text-[#473D2B] hover:bg-amber-50 hover:border-amber-300 active:scale-[0.98] transition disabled:opacity-50;
+  }
+
+  /* Subtle ghost actions for inline table/utility buttons */
+  .btn-ghost {
+    @apply inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-transparent px-3 py-1.5 text-xs font-semibold text-[#5C513D] hover:bg-amber-100/75 hover:text-[#1F1A11] active:scale-[0.98] transition disabled:opacity-50;
+  }
+
+  /* Positive confirmation for inline table rows (Accept, Mark Printed, Settle) */
+  .btn-approve {
+    @apply inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-emerald-50 border border-emerald-300/90 px-3 py-1.5 text-xs font-bold text-emerald-900 hover:bg-emerald-100 active:scale-[0.98] transition disabled:opacity-50;
+  }
+
+  /* Destructive / Reject actions only */
+  .btn-danger {
+    @apply inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-rose-50 border border-rose-200 px-3 py-1.5 text-xs font-bold text-rose-800 hover:bg-rose-100 active:scale-[0.98] transition disabled:opacity-50;
+  }
+
+  .input {
+    @apply w-full rounded-2xl border border-amber-200/90 bg-white px-4 py-2.5 text-sm text-[#1F1A11] placeholder:text-[#A3957B] focus:border-amber-400 focus:outline-none focus:ring-4 focus:ring-amber-300/35 transition;
+  }
+
+  .heading-display {
+    @apply font-serif tracking-tight text-[#1F1A11];
+  }
+}
