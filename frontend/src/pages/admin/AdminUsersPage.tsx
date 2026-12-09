@@ -13,6 +13,7 @@ export function AdminUsersPage() {
   const { data } = useQuery({
     queryKey: ['admin-users', q, roleFilter],
     queryFn: () => api<{ items: any[] }>(`/api/admin/users?q=${encodeURIComponent(q)}&role=${roleFilter}`),
+    refetchInterval: 10000,
   })
 
   const createMut = useMutation({

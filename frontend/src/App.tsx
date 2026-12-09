@@ -1,7 +1,8 @@
-import React from 'react'
+import React, { useEffect } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { AuthProvider, useAuth } from './context/AuthContext'
+import { subscribeCrossTabSync } from './lib/api'
 import { Layout } from './components/Layout'
 import { LoginPage } from './pages/LoginPage'
 import { StudentDashboard } from './pages/StudentDashboard'
@@ -24,9 +25,60 @@ import { AdminSettingsPage } from './pages/admin/AdminSettingsPage'
 
 const queryClient = new QueryClient({
   defaultOptions: {
-    queries: { retry: 1, staleTime: 10000 },
+    queries: { retry: 1, staleTime: 2000, refetchOnWindowFocus: true },
   },
 })
+
+function LiveSyncBridge() {
+  const qc = useQueryClient()
+  useEffect(() => {
+    return subscribeCrossTabSync((topic) => {
+      if (topic === 'all') {
+        qc.invalidateQueries()
+        return
+      }
+      if (topic === 'seats') {
+        qc.invalidateQueries({ queryKey: ['seats'] })
+        qc.invalidateQueries({ queryKey: ['my-seat-bookings'] })
+        qc.invalidateQueries({ queryKey: ['admin-seats-live'] })
+        qc.invalidateQueries({ queryKey: ['admin-seat-bookings'] })
+        qc.invalidateQueries({ queryKey: ['admin-analytics'] })
+        qc.invalidateQueries({ queryKey: ['notifications'] })
+      } else if (topic === 'circulation') {
+        qc.invalidateQueries({ queryKey: ['my-loans'] })
+        qc.invalidateQueries({ queryKey: ['my-requests'] })
+        qc.invalidateQueries({ queryKey: ['admin-requests'] })
+        qc.invalidateQueries({ queryKey: ['admin-loans'] })
+        qc.invalidateQueries({ queryKey: ['books'] })
+        qc.invalidateQueries({ queryKey: ['book'] })
+        qc.invalidateQueries({ queryKey: ['rack-heatmap'] })
+        qc.invalidateQueries({ queryKey: ['admin-analytics'] })
+        qc.invalidateQueries({ queryKey: ['notifications'] })
+      } else if (topic === 'books') {
+        qc.invalidateQueries({ queryKey: ['books'] })
+        qc.invalidateQueries({ queryKey: ['book'] })
+        qc.invalidateQueries({ queryKey: ['book-subjects'] })
+        qc.invalidateQueries({ queryKey: ['rack-heatmap'] })
+        qc.invalidateQueries({ queryKey: ['admin-rack-books'] })
+        qc.invalidateQueries({ queryKey: ['admin-analytics'] })
+      } else if (topic === 'print') {
+        qc.invalidateQueries({ queryKey: ['my-print-jobs'] })
+        qc.invalidateQueries({ queryKey: ['admin-print-jobs'] })
+        qc.invalidateQueries({ queryKey: ['admin-analytics'] })
+        qc.invalidateQueries({ queryKey: ['notifications'] })
+      } else if (topic === 'attendance') {
+        qc.invalidateQueries({ queryKey: ['kiosk-token'] })
+        qc.invalidateQueries({ queryKey: ['my-attendance'] })
+        qc.invalidateQueries({ queryKey: ['admin-analytics'] })
+      } else if (topic === 'users') {
+        qc.invalidateQueries({ queryKey: ['admin-users'] })
+        qc.invalidateQueries({ queryKey: ['admin-analytics'] })
+        qc.invalidateQueries({ queryKey: ['demo-accounts'] })
+      }
+    })
+  }, [qc])
+  return null
+}
 
 function Protected({ children, adminOnly = false }: { children: React.ReactNode; adminOnly?: boolean }) {
   const { user, loading } = useAuth()
@@ -51,6 +103,7 @@ function HomeRouter() {
 export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
+      <LiveSyncBridge />
       <AuthProvider>
         <BrowserRouter>
           <Routes>

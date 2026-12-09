@@ -17,7 +17,9 @@ export function getTabAccessToken(): string | null {
   }
 }
 
-export function notifyCrossTabSync(topic: 'seats' | 'circulation' | 'print' | 'all' = 'all'): void {
+export type SyncTopic = 'seats' | 'circulation' | 'books' | 'print' | 'attendance' | 'users' | 'all'
+
+export function notifyCrossTabSync(topic: SyncTopic = 'all'): void {
   try {
     if (typeof BroadcastChannel !== 'undefined') {
       const ch = new BroadcastChannel('slh-live-sync')
@@ -27,6 +29,17 @@ export function notifyCrossTabSync(topic: 'seats' | 'circulation' | 'print' | 'a
   } catch {
     // ignore if unsupported
   }
+}
+
+function inferSyncTopic(path: string): SyncTopic | null {
+  if (path.startsWith('/api/seats')) return 'seats'
+  if (path.startsWith('/api/circulation')) return 'circulation'
+  if (path.startsWith('/api/books')) return 'books'
+  if (path.startsWith('/api/print')) return 'print'
+  if (path.startsWith('/api/attendance')) return 'attendance'
+  if (path.startsWith('/api/auth/register') || path.startsWith('/api/admin/users')) return 'users'
+  if (path.startsWith('/api/admin/settings') || path.startsWith('/api/admin/reset-demo')) return 'all'
+  return null
 }
 
 export function subscribeCrossTabSync(onTopic: (topic: string) => void): () => void {
@@ -82,11 +95,18 @@ export async function api<T = any>(path: string, init: RequestInit = {}): Promis
     throw new ApiError(detail, res.status)
   }
 
+  const method = (init.method || 'GET').toUpperCase()
   const ct = res.headers.get('content-type') || ''
-  if (ct.includes('application/json')) {
-    return (await res.json()) as T
+  const parsed = ct.includes('application/json')
+    ? ((await res.json()) as T)
+    : ((await res.text()) as unknown as T)
+
+  // Automatically synchronize all open tabs/accounts after any state-changing API call
+  if (method !== 'GET' && method !== 'HEAD') {
+    const topic = inferSyncTopic(path)
+    if (topic) notifyCrossTabSync(topic)
   }
-  return (await res.text()) as unknown as T
+  return parsed
 }
 
 export function formatDateIST(iso: string | Date): string {

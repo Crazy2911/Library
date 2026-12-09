@@ -14,7 +14,9 @@ export function CataloguePage() {
   const [q, setQ] = useState(params.get('q') || '')
   const [subject, setSubject] = useState('all')
   const [availableOnly, setAvailableOnly] = useState(false)
-  const [rackFilter, setRackFilter] = useState<number | null>(null)
+  const [rackFilter, setRackFilter] = useState<number | null>(
+    params.get('rack') ? Number(params.get('rack')) : null
+  )
   const [colFilter, setColFilter] = useState<number | null>(null)
   const [selectedBookId, setSelectedBookId] = useState<number | null>(
     params.get('bookId') ? Number(params.get('bookId')) : null
@@ -25,6 +27,10 @@ export function CataloguePage() {
   useEffect(() => {
     const bid = params.get('bookId')
     if (bid) setSelectedBookId(Number(bid))
+    const rackParam = params.get('rack')
+    if (rackParam) setRackFilter(Number(rackParam))
+    const qParam = params.get('q')
+    if (qParam !== null) setQ(qParam)
   }, [params])
 
   const { data: subjectsData } = useQuery({

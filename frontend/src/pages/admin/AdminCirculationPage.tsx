@@ -16,12 +16,14 @@ export function AdminCirculationPage() {
   const { data: reqData } = useQuery({
     queryKey: ['admin-requests'],
     queryFn: () => api<{ items: BookRequest[] }>('/api/circulation/admin/requests?status=pending'),
+    refetchInterval: 8000,
   })
 
   const { data: loansData } = useQuery({
     queryKey: ['admin-loans', loanFilter, loanQ],
     queryFn: () =>
       api<{ items: Loan[] }>(`/api/circulation/admin/loans?status=${loanFilter}&q=${encodeURIComponent(loanQ)}`),
+    refetchInterval: 8000,
   })
 
   const approveMut = useMutation({
@@ -165,7 +167,7 @@ export function AdminCirculationPage() {
         <input
           value={issueUserIdent}
           onChange={(e) => setIssueUserIdent(e.target.value)}
-          placeholder="Student Roll No. (e.g. 22501A0501)"
+          placeholder="Student Roll No. (e.g. 24501A4204)"
           className="input w-64 py-2 text-xs"
         />
         <button

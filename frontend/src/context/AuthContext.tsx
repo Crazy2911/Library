@@ -3,10 +3,21 @@ import { useQueryClient } from '@tanstack/react-query'
 import { api, setTabAccessToken } from '../lib/api'
 import type { User } from '../types'
 
+export interface RegisterPayload {
+  name: string
+  roll_no: string
+  email: string
+  department: string
+  role: 'student' | 'faculty'
+  phone?: string
+  password: string
+}
+
 interface AuthContextValue {
   user: User | null
   loading: boolean
   login: (identifier: string, password: string) => Promise<User>
+  register: (payload: RegisterPayload) => Promise<User>
   logout: () => Promise<void>
   refresh: () => Promise<void>
 }
@@ -52,6 +63,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return res.user
   }
 
+  const register = async (payload: RegisterPayload) => {
+    const res = await api<{ user: User; access_token?: string }>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+    setTabAccessToken(res.access_token || null)
+    qc.clear()
+    setUser(res.user)
+    return res.user
+  }
+
   const logout = async () => {
     setTabAccessToken(null)
     await api('/api/auth/logout', { method: 'POST' })
@@ -60,7 +82,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, logout, refresh }}>
+    <AuthContext.Provider value={{ user, loading, login, register, logout, refresh }}>
       {children}
     </AuthContext.Provider>
   )

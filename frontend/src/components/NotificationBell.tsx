@@ -21,7 +21,7 @@ export function NotificationBell() {
   const { data } = useQuery({
     queryKey: ['notifications'],
     queryFn: () => api<{ unread_count: number; items: NotifItem[] }>('/api/notifications'),
-    refetchInterval: 20000,
+    refetchInterval: 8000,
   })
 
   const markRead = useMutation({

@@ -15,7 +15,6 @@ import {
   QrCode,
   Repeat,
   Settings,
-  Sun,
   Users,
 } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
@@ -69,9 +68,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
             onClick={() => navigate(user.role === 'admin' ? '/admin' : '/')}
             className="flex items-center gap-2.5 text-left"
           >
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-[#FDE047] to-[#F59E0B] text-[#1F1A11] shadow-[0_4px_12px_-3px_rgba(245,158,11,0.5)]">
-              <Sun className="h-5 w-5" />
-            </div>
+            <img
+              src="/pvpsit-logo.jpg"
+              alt="PVPSIT Logo"
+              className="h-11 w-11 rounded-2xl border border-amber-300/90 bg-white object-contain p-0.5 shadow-sm"
+            />
             <div>
               <p className="font-serif text-xl font-bold leading-none text-[#1F1A11]">Smart Library</p>
               <p className="mt-0.5 text-[10px] font-bold uppercase tracking-wider text-[#8C7A5B]">

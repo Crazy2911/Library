@@ -46,6 +46,19 @@ async def lifespan(app: FastAPI):
                 from app.seed.seed import seed_database
                 db.close()
                 seed_database(reset=False)
+            else:
+                # Smoothly migrate legacy default demo student (Aarav Sharma) -> Vasantha (24501A4204, AI & ML)
+                legacy = (
+                    db.query(User)
+                    .filter(User.roll_no == "22501A0501", User.name == "Aarav Sharma")
+                    .first()
+                )
+                if legacy and not db.query(User).filter(User.roll_no == "24501A4204").first():
+                    legacy.roll_no = "24501A4204"
+                    legacy.name = "Vasantha"
+                    legacy.email = "24501a4204@pvpsit.ac.in"
+                    legacy.department = "AI & ML"
+                    db.commit()
         finally:
             db.close()
 

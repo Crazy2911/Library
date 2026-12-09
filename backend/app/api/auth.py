@@ -4,9 +4,9 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.deps import get_current_user
-from app.core.security import create_access_token, verify_password
+from app.core.security import create_access_token, hash_password, verify_password
 from app.models import User
-from app.schemas.schemas import LoginRequest, UserOut
+from app.schemas.schemas import LoginRequest, RegisterRequest, UserOut
 from app.services.settings_service import get_all_settings
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -50,6 +50,58 @@ def login(payload: LoginRequest, request: Request, response: Response, db: Sessi
         )
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is disabled")
+
+    settings = get_settings()
+    token = create_access_token(str(user.id), user.role)
+    response.set_cookie(
+        key=settings.COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=_is_https(request),
+        max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        path="/",
+    )
+    return {"user": _serialize_user(db, user), "access_token": token}
+
+
+@router.post("/register")
+def register(payload: RegisterRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+    role = payload.role.strip().lower()
+    if role not in ("student", "faculty"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Self-registration is available for Student or Faculty accounts only",
+        )
+    roll_clean = payload.roll_no.strip().upper()
+    email_clean = payload.email.strip().lower()
+    name_clean = payload.name.strip()
+    dept_clean = payload.department.strip() or "AI & ML"
+
+    if db.query(User).filter(User.roll_no.ilike(roll_clean)).first():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"An account with roll/ID '{roll_clean}' already exists. Please sign in instead.",
+        )
+    if db.query(User).filter(User.email.ilike(email_clean)).first():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"An account with email '{email_clean}' already exists. Please sign in instead.",
+        )
+
+    user = User(
+        roll_no=roll_clean,
+        name=name_clean,
+        email=email_clean,
+        role=role,
+        department=dept_clean,
+        phone=(payload.phone or "").strip() or None,
+        password_hash=hash_password(payload.password),
+        is_active=True,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
 
     settings = get_settings()
     token = create_access_token(str(user.id), user.role)

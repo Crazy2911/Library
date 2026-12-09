@@ -7,7 +7,7 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['icon.svg'],
+      includeAssets: ['pvpsit-logo.jpg', 'icon.svg'],
       workbox: {
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
         navigateFallbackDenylist: [/^\/api\//, /^\/uploads\//],
@@ -22,10 +22,15 @@ export default defineConfig({
         start_url: '/',
         icons: [
           {
+            src: '/pvpsit-logo.jpg',
+            sizes: '192x192',
+            type: 'image/jpeg',
+            purpose: 'any maskable',
+          },
+          {
             src: '/icon.svg',
             sizes: 'any',
             type: 'image/svg+xml',
-            purpose: 'any maskable',
           },
         ],
       },

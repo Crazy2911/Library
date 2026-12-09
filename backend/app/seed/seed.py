@@ -78,8 +78,8 @@ DEMO_USERS = [
     ("FAC001", "Dr. A. Madhavi", "madhavi.cse@pvpsit.ac.in", "faculty", "CSE", "faculty123"),
     ("FAC002", "Prof. K. Rajesh Kumar", "rajesh.ece@pvpsit.ac.in", "faculty", "ECE", "faculty123"),
     ("FAC003", "Dr. P. Lakshmi Narayana", "lakshmi.mech@pvpsit.ac.in", "faculty", "MECH", "faculty123"),
-    # Students (25 across departments)
-    ("22501A0501", "Aarav Sharma", "22501a0501@pvpsit.ac.in", "student", "CSE", "student123"),
+    # Students (25 across departments — default demo student: Vasantha · 24501A4204 · AI & ML)
+    ("24501A4204", "Vasantha", "24501a4204@pvpsit.ac.in", "student", "AI & ML", "student123"),
     ("22501A0502", "Ananya Reddy", "22501a0502@pvpsit.ac.in", "student", "CSE", "student123"),
     ("22501A0503", "Karthik Varma", "22501a0503@pvpsit.ac.in", "student", "CSE", "student123"),
     ("22501A0504", "Divya Sri", "22501a0504@pvpsit.ac.in", "student", "CSE", "student123"),
@@ -309,8 +309,8 @@ def _seed_activity(
     # 2. Active loans: specifically craft overdue (32-36d old), 3-days-before-due (27d old), and fresh loans
     demo_scenarios = [
         # (student_index, book_index, days_ago_issued, loan_len)
-        (0, 0, 34, 30),  # Aarav Sharma: CLRS — 4 days OVERDUE (₹4 fine visible immediately!)
-        (0, 1, 27, 30),  # Aarav Sharma: Operating System Concepts — due in EXACTLY 3 DAYS (auto-reminder trigger!)
+        (0, 0, 34, 30),  # Vasantha: CLRS — 4 days OVERDUE (₹4 fine visible immediately!)
+        (0, 1, 27, 30),  # Vasantha: Operating System Concepts — due in EXACTLY 3 DAYS (auto-reminder trigger!)
         (1, 2, 32, 30),  # Ananya Reddy: Database System Concepts — 2 days OVERDUE
         (2, 3, 35, 30),  # Karthik Varma: Computer Networks — 5 days OVERDUE
         (3, 4, 27, 30),  # Divya Sri: Let Us C — due in EXACTLY 3 DAYS
@@ -464,7 +464,7 @@ def _seed_activity(
             )
         )
 
-    # 7. Sample To-Do items for Aarav (demo student) and Faculty
+    # 7. Sample To-Do items for Vasantha (demo student) and Faculty
     demo_todos = [
         (students[0].id, "Return CLRS Algorithms book (overdue!)", "Settle ₹4 fine at circulation desk", False),
         (students[0].id, "Study Deadlocks & Paging — OS Ch. 7", "Focus on Banker's algorithm numericals", False),

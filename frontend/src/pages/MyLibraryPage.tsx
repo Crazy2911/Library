@@ -11,11 +11,13 @@ export function MyLibraryPage() {
   const { data: loansData } = useQuery({
     queryKey: ['my-loans'],
     queryFn: () => api<{ items: Loan[]; total_outstanding_fine: number }>('/api/circulation/my/loans'),
+    refetchInterval: 8000,
   })
 
   const { data: reqData } = useQuery({
     queryKey: ['my-requests'],
     queryFn: () => api<{ items: BookRequest[] }>('/api/circulation/my/requests'),
+    refetchInterval: 8000,
   })
 
   const renewMut = useMutation({

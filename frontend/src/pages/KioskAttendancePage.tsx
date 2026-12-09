@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowLeft, RefreshCw, ShieldCheck, Sun, Users } from 'lucide-react'
+import { ArrowLeft, RefreshCw, ShieldCheck, Users } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { api, formatDateTimeIST } from '../lib/api'
 
@@ -54,9 +54,11 @@ export function KioskAttendancePage() {
       <div className="mx-auto max-w-5xl space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#FACC15] text-[#1F1A11] shadow-sm">
-              <Sun className="h-6 w-6" />
-            </div>
+            <img
+              src="/pvpsit-logo.jpg"
+              alt="PVPSIT Logo"
+              className="h-12 w-12 rounded-2xl border border-amber-300 bg-white object-contain p-0.5 shadow-sm"
+            />
             <div>
               <p className="text-[11px] font-extrabold uppercase tracking-widest text-[#854D0E]">
                 PVPSIT Central Library · Attendance Kiosk

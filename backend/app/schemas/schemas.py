@@ -9,6 +9,16 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class RegisterRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=120)
+    roll_no: str = Field(..., min_length=3, max_length=40)
+    email: EmailStr
+    department: str = Field("AI & ML", min_length=2, max_length=60)
+    role: str = Field("student", description="student or faculty")
+    phone: str | None = Field(default=None, max_length=30)
+    password: str = Field(..., min_length=6, max_length=100)
+
+
 class UserOut(BaseModel):
     id: int
     roll_no: str

@@ -462,3 +462,96 @@ def test_analytics_30d_vs_90d_multiaccount_seats_and_autocrop(tmp_path):
     meta2 = process_document_image(src2, dst2, auto_crop=True, enhance_contrast=True, bw=False)
     assert meta2["auto_cropped"] is False
     assert meta2["width"] == 700 and meta2["height"] == 900
+
+
+def test_self_registration_and_login_flow():
+    client = TestClient(app)
+
+    # 1. Self-registering as admin must be rejected
+    bad_role = client.post(
+        "/api/auth/register",
+        json={
+            "name": "Fake Admin",
+            "roll_no": "ADM999",
+            "email": "fakeadmin@pvpsit.ac.in",
+            "department": "CSE",
+            "role": "admin",
+            "password": "password123",
+        },
+    )
+    assert bad_role.status_code == 400
+
+    # 2. Student self-registration succeeds & returns JWT + user profile
+    reg = client.post(
+        "/api/auth/register",
+        json={
+            "name": "Vasantha",
+            "roll_no": "24501a4204",
+            "email": "24501A4204@pvpsit.ac.in",
+            "department": "AI & ML",
+            "role": "student",
+            "password": "mypassword1",
+        },
+    )
+    assert reg.status_code == 200
+    body = reg.json()
+    assert body["user"]["roll_no"] == "24501A4204"
+    assert body["user"]["department"] == "AI & ML"
+    assert body["access_token"]
+
+    # 3. Duplicate roll number must be rejected with 409
+    dup = client.post(
+        "/api/auth/register",
+        json={
+            "name": "Vasantha Clone",
+            "roll_no": "24501A4204",
+            "email": "clone@pvpsit.ac.in",
+            "department": "AI & ML",
+            "role": "student",
+            "password": "mypassword1",
+        },
+    )
+    assert dup.status_code == 409
+
+    # 4. Newly registered account can sign in via roll number or email
+    login_resp = client.post("/api/auth/login", json={"identifier": "24501A4204", "password": "mypassword1"})
+    assert login_resp.status_code == 200
+    assert login_resp.json()["user"]["name"] == "Vasantha"
+
+
+def test_chatbot_natural_language_exam_prep_and_abbreviations():
+    import asyncio
+    from app.agents.orchestrator import handle_chat_message
+
+    db = TestingSessionLocal()
+    user = _make_user(db, "24501A4204", "student", "AI & ML")
+    create_book_with_copies(
+        db,
+        {"title": "Fluent Python", "author": "Luciano Ramalho", "subject": "CSE", "rack_no": 2, "column_no": 2, "total_copies": 3},
+    )
+    create_book_with_copies(
+        db,
+        {"title": "Database System Concepts", "author": "Silberschatz", "subject": "CSE", "rack_no": 3, "column_no": 1, "total_copies": 2},
+    )
+    create_book_with_copies(
+        db,
+        {"title": "CMOS VLSI Design", "author": "Weste", "subject": "ECE", "rack_no": 6, "column_no": 5, "total_copies": 2},
+    )
+
+    # Exact messy sentence with typos from real user test
+    r1 = asyncio.run(handle_chat_message(db, user, "i had exam tomorrow for python remmend me bookss"))
+    assert len(r1["books"]) == 1
+    assert r1["books"][0]["title"] == "Fluent Python"
+    assert "Fluent Python" in r1["reply"]
+    assert "exam" in r1["reply"].lower()
+
+    # Abbreviations ("dbms") + rack query ("rack 6") + print pricing calculation
+    r2 = asyncio.run(handle_chat_message(db, user, "suggest good dbms textbook for mid exam"))
+    assert any("Database System Concepts" in b["title"] for b in r2["books"])
+
+    r3 = asyncio.run(handle_chat_message(db, user, "what books are in rack 6?"))
+    assert any("CMOS VLSI Design" in b["title"] for b in r3["books"])
+
+    r4 = asyncio.run(handle_chat_message(db, user, "how much to print 20 pages double sided?"))
+    assert "₹20" in r4["reply"]
+    db.close()
