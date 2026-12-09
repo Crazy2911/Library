@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react'
 import { Armchair, CheckCircle2, Clock, QrCode, XCircle } from 'lucide-react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { QRCodeSVG } from 'qrcode.react'
-import { api, formatDateTimeIST } from '../lib/api'
+import { api, formatDateTimeIST, formatTimeIST } from '../lib/api'
 import { QRScannerModal } from '../components/QRScannerModal'
 import type { Seat, SeatBooking } from '../types'
 
@@ -14,6 +14,29 @@ const PRESET_SLOTS = [
   { label: '17:00 – 19:00', startH: 17, endH: 19 },
 ]
 
+function getDefaultISTSlot(): { dateStr: string; startH: number; endH: number } {
+  // Compute current IST (+05:30) date & hour so default slot is ALWAYS active or upcoming (never in the past!)
+  const nowUtc = new Date()
+  const istMs = nowUtc.getTime() + 5.5 * 60 * 60 * 1000
+  const ist = new Date(istMs)
+  const hr = ist.getUTCHours()
+  const matching = PRESET_SLOTS.find((p) => hr < p.endH)
+  if (matching) {
+    return {
+      dateStr: ist.toISOString().slice(0, 10),
+      startH: matching.startH,
+      endH: matching.endH,
+    }
+  }
+  // After 19:00 IST, default cleanly to tomorrow morning's first slot
+  const tomorrow = new Date(istMs + 24 * 60 * 60 * 1000)
+  return {
+    dateStr: tomorrow.toISOString().slice(0, 10),
+    startH: 9,
+    endH: 11,
+  }
+}
+
 function buildSlotISO(dateStr: string, hour: number, minute = 0): string {
   // Construct IST (+05:30) timestamp so backend stores accurate UTC range
   const hh = String(hour).padStart(2, '0')
@@ -23,11 +46,11 @@ function buildSlotISO(dateStr: string, hour: number, minute = 0): string {
 
 export function SeatReservationPage() {
   const qc = useQueryClient()
-  const todayStr = new Date().toISOString().slice(0, 10)
-  const [dateStr, setDateStr] = useState(todayStr)
+  const defaultSlot = useMemo(() => getDefaultISTSlot(), [])
+  const [dateStr, setDateStr] = useState(defaultSlot.dateStr)
   const [selectedIds, setSelectedIds] = useState<number[]>([])
-  const [startHour, setStartHour] = useState(11)
-  const [endHour, setEndHour] = useState(13)
+  const [startHour, setStartHour] = useState(defaultSlot.startH)
+  const [endHour, setEndHour] = useState(defaultSlot.endH)
   const [availResult, setAvailResult] = useState<{ results: any[]; all_available: boolean } | null>(null)
   const [scannerOpen, setScannerOpen] = useState(false)
   const [banner, setBanner] = useState<{ ok: boolean; text: string } | null>(null)
@@ -41,12 +64,14 @@ export function SeatReservationPage() {
       api<{ items: Seat[] }>(
         `/api/seats?slot_start=${encodeURIComponent(slotStart)}&slot_end=${encodeURIComponent(slotEnd)}`
       ),
-    refetchInterval: 10000,
+    placeholderData: keepPreviousData,
+    refetchInterval: 5000,
   })
 
   const { data: myBks } = useQuery({
     queryKey: ['my-seat-bookings'],
     queryFn: () => api<{ items: SeatBooking[] }>('/api/seats/my-bookings'),
+    refetchInterval: 5000,
   })
 
   const checkMut = useMutation({
@@ -148,7 +173,16 @@ export function SeatReservationPage() {
         <div className="flex flex-wrap items-end gap-4">
           <div>
             <label className="mb-1 block text-[11px] font-bold uppercase text-slate-500">Date</label>
-            <input type="date" value={dateStr} onChange={(e) => setDateStr(e.target.value)} className="input py-2 text-xs" />
+            <input
+              type="date"
+              value={dateStr}
+              onChange={(e) => {
+                setDateStr(e.target.value)
+                setSelectedIds([])
+                setAvailResult(null)
+              }}
+              className="input py-2 text-xs"
+            />
           </div>
           <div className="flex-1">
             <label className="mb-1 block text-[11px] font-bold uppercase text-slate-500">Quick Time Slots</label>
@@ -160,6 +194,7 @@ export function SeatReservationPage() {
                   onClick={() => {
                     setStartHour(p.startH)
                     setEndHour(p.endH)
+                    setSelectedIds([])
                     setAvailResult(null)
                   }}
                   className={`rounded-full px-3.5 py-2 text-xs font-bold transition ${
@@ -213,6 +248,7 @@ export function SeatReservationPage() {
             <span className="font-bold text-slate-800">{selectedIds.length} seat(s) selected</span>
             <span className="flex items-center gap-1 text-[#786B53]"><span className="h-3 w-3 rounded bg-emerald-100 border border-emerald-400" /> Free</span>
             <span className="flex items-center gap-1 text-[#786B53]"><span className="h-3 w-3 rounded bg-[#FACC15] border border-amber-500" /> Selected</span>
+            <span className="flex items-center gap-1 text-[#786B53]"><span className="h-3 w-3 rounded bg-sky-200 border border-sky-400" /> Yours</span>
             <span className="flex items-center gap-1 text-[#786B53]"><span className="h-3 w-3 rounded bg-orange-200" /> Reserved</span>
             <span className="flex items-center gap-1 text-[#786B53]"><span className="h-3 w-3 rounded bg-rose-200" /> Occupied</span>
           </div>
@@ -268,27 +304,38 @@ export function SeatReservationPage() {
               {grp.seats.map((s) => {
                 const isSel = selectedIds.includes(s.id)
                 const isBusy = s.current_status !== 'available'
+                const isMine = Boolean(s.is_mine)
                 return (
                   <button
                     key={s.id}
                     type="button"
-                    disabled={!s.is_active}
+                    disabled={!s.is_active || isBusy}
                     onClick={() => toggleSeat(s.id)}
                     className={`rounded-2xl border px-2 py-2.5 text-center text-xs font-bold transition ${
                       isSel
                         ? 'border-amber-500 bg-[#FACC15] text-[#1F1A11] shadow-sm scale-[1.03]'
-                        : s.current_status === 'occupied'
-                          ? 'border-rose-200 bg-rose-100 text-rose-800'
-                          : s.current_status === 'reserved'
-                            ? 'border-orange-200 bg-orange-100 text-orange-800'
-                            : !s.is_active
-                              ? 'border-amber-100 bg-amber-50/40 text-[#A3957B] line-through'
-                              : 'border-emerald-200 bg-emerald-50/80 text-emerald-900 hover:border-amber-400 hover:bg-[#FEF9C3]'
+                        : isMine
+                          ? 'border-sky-400 bg-sky-100 text-sky-900 cursor-default'
+                          : s.current_status === 'occupied'
+                            ? 'border-rose-200 bg-rose-100 text-rose-800 cursor-not-allowed opacity-90'
+                            : s.current_status === 'reserved'
+                              ? 'border-orange-200 bg-orange-100 text-orange-800 cursor-not-allowed opacity-90'
+                              : !s.is_active
+                                ? 'border-amber-100 bg-amber-50/40 text-[#A3957B] line-through cursor-not-allowed'
+                                : 'border-emerald-200 bg-emerald-50/80 text-emerald-900 hover:border-amber-400 hover:bg-[#FEF9C3]'
                     }`}
-                    title={`${s.block} ${s.seat_no} (${s.current_status}) · Desk QR: ${s.desk_qr_token}`}
+                    title={
+                      isMine
+                        ? `${s.block} ${s.seat_no} — Booked by you (${s.current_status})`
+                        : `${s.block} ${s.seat_no} (${s.current_status}) · Desk QR: ${s.desk_qr_token}`
+                    }
                   >
                     {s.seat_no}
-                    {isBusy && !isSel && <span className="block text-[9px] font-medium capitalize">{s.current_status}</span>}
+                    {isBusy && !isSel && (
+                      <span className="block text-[9px] font-semibold capitalize">
+                        {isMine ? (s.current_status === 'occupied' ? 'Yours · In' : 'Yours') : s.current_status}
+                      </span>
+                    )}
                   </button>
                 )
               })}
@@ -323,7 +370,7 @@ export function SeatReservationPage() {
                   </div>
                   <p className="text-slate-500">{b.floor} · {b.zone} zone</p>
                   <p className="font-medium text-slate-700">
-                    {formatDateTimeIST(b.slot_start)} – {new Date(b.slot_end).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })}
+                    {formatDateTimeIST(b.slot_start)} – {formatTimeIST(b.slot_end)}
                   </p>
                   <p className="font-mono text-[10px] text-slate-400">Token: {b.checkin_token}</p>
                   {b.status === 'confirmed' && (

@@ -84,10 +84,130 @@ def _four_point_transform(image: np.ndarray, pts: np.ndarray) -> np.ndarray:
     return cv2.warpPerspective(image, m, (max_width, max_height))
 
 
+def _validate_doc_quad(pts: np.ndarray, img_w: int, img_h: int) -> bool:
+    """Ensure a candidate 4-point contour is a real outer document page, never an inner text box or warped noise."""
+    rect = _order_points(pts.astype("float32"))
+    area = float(cv2.contourArea(rect))
+    img_area = float(img_w * img_h)
+    area_ratio = area / max(img_area, 1.0)
+    # Reject tiny inner boxes (<28%) and near-full-frame borders (>96% already tightly framed)
+    if area_ratio < 0.28 or area_ratio > 0.96:
+        return False
+    if not cv2.isContourConvex(rect.astype(np.int32)):
+        return False
+
+    (tl, tr, br, bl) = rect
+    sides = [
+        float(np.linalg.norm(tr - tl)),
+        float(np.linalg.norm(br - tr)),
+        float(np.linalg.norm(bl - br)),
+        float(np.linalg.norm(tl - bl)),
+    ]
+    if min(sides) < min(img_w, img_h) * 0.25:
+        return False
+    # Opposite edges must be reasonably balanced (rejects severe triangles/skewed noise)
+    if min(sides[0], sides[2]) / max(sides[0], sides[2], 1.0) < 0.55:
+        return False
+    if min(sides[1], sides[3]) / max(sides[1], sides[3], 1.0) < 0.55:
+        return False
+
+    # All 4 interior angles must be roughly rectangular (58°..122°)
+    corners = [tl, tr, br, bl]
+    for i in range(4):
+        v1 = corners[(i - 1) % 4] - corners[i]
+        v2 = corners[(i + 1) % 4] - corners[i]
+        denom = float(np.linalg.norm(v1) * np.linalg.norm(v2))
+        if denom < 1e-5:
+            return False
+        cos_a = float(np.clip(np.dot(v1, v2) / denom, -1.0, 1.0))
+        deg = math.degrees(math.acos(cos_a))
+        if deg < 58.0 or deg > 122.0:
+            return False
+    return True
+
+
+def _extract_quad_from_contours(contours: list[np.ndarray], img_w: int, img_h: int) -> np.ndarray | None:
+    """Try polygon approximation across multiple epsilons + rotated-box fallback on external contours."""
+    ranked = sorted(contours, key=cv2.contourArea, reverse=True)[:8]
+    for cnt in ranked:
+        hull = cv2.convexHull(cnt)
+        peri = cv2.arcLength(hull, True)
+        if peri < 100:
+            continue
+        for eps in (0.02, 0.03, 0.04, 0.015, 0.05):
+            approx = cv2.approxPolyDP(hull, eps * peri, True)
+            if len(approx) == 4:
+                quad = approx.reshape(4, 2).astype("float32")
+                if _validate_doc_quad(quad, img_w, img_h):
+                    return quad
+        # If the page has slightly rounded/shadowed corners (5-7 vertices) but fills >=86% of its minAreaRect
+        rect_box = cv2.minAreaRect(hull)
+        box_pts = cv2.boxPoints(rect_box).astype("float32")
+        box_area = float(cv2.contourArea(box_pts))
+        if box_area > 0 and (cv2.contourArea(hull) / box_area) >= 0.86:
+            # Clamp box corners inside image bounds
+            box_pts[:, 0] = np.clip(box_pts[:, 0], 0, img_w - 1)
+            box_pts[:, 1] = np.clip(box_pts[:, 1], 0, img_h - 1)
+            if _validate_doc_quad(box_pts, img_w, img_h):
+                return box_pts
+    return None
+
+
+def _detect_document_quad(small: np.ndarray) -> np.ndarray | None:
+    """Two-stage document detector:
+    1) Bright/low-saturation paper surface segmentation (robust on desks & shadows)
+    2) Bilateral-smoothed auto-Canny + morphological closing (robust on light backgrounds)
+    """
+    sh, sw = small.shape[:2]
+
+    # Stage 1: Paper-surface mask in LAB + HSV (white/cream paper vs desk/background)
+    lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB)
+    l_ch = cv2.GaussianBlur(lab[:, :, 0], (7, 7), 0)
+    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+    s_ch = hsv[:, :, 1]
+
+    _, bright_mask = cv2.threshold(l_ch, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    low_sat = (s_ch < 95).astype(np.uint8) * 255
+    paper_mask = cv2.bitwise_and(bright_mask, low_sat)
+
+    k_close = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 15))
+    k_open = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7))
+    paper_mask = cv2.morphologyEx(paper_mask, cv2.MORPH_CLOSE, k_close)
+    paper_mask = cv2.morphologyEx(paper_mask, cv2.MORPH_OPEN, k_open)
+
+    contours, _ = cv2.findContours(paper_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    quad = _extract_quad_from_contours(contours, sw, sh)
+    if quad is not None:
+        return quad
+
+    # Stage 2: Closed-edge Canny fallback (handles colored pages or light desks)
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    smooth = cv2.bilateralFilter(gray, 9, 75, 75)
+    med = float(np.median(smooth))
+    lo = int(max(20, 0.55 * med))
+    hi = int(min(220, 1.35 * med))
+    edged = cv2.Canny(smooth, lo, hi)
+    k_edge = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9))
+    closed = cv2.morphologyEx(edged, cv2.MORPH_CLOSE, k_edge)
+    closed = cv2.dilate(closed, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)), iterations=1)
+
+    contours2, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    return _extract_quad_from_contours(contours2, sw, sh)
+
+
+def _pad_quad(pts: np.ndarray, img_w: int, img_h: int, margin_frac: float = 0.015) -> np.ndarray:
+    """Expand detected corners gently outward (+1.5%) so edge text is never clipped."""
+    center = pts.mean(axis=0)
+    expanded = center + (pts - center) * (1.0 + margin_frac)
+    expanded[:, 0] = np.clip(expanded[:, 0], 0, img_w - 1)
+    expanded[:, 1] = np.clip(expanded[:, 1], 0, img_h - 1)
+    return expanded.astype("float32")
+
+
 def process_document_image(
     src_path: Path, dst_path: Path, auto_crop: bool = True, enhance_contrast: bool = True, bw: bool = False
 ) -> dict[str, Any]:
-    """Fast OpenCV edge detection + perspective warp + contrast enhancement."""
+    """Robust OpenCV document boundary detection + perspective warp + contrast enhancement."""
     img = cv2.imread(str(src_path))
     if img is None:
         raise ValueError("Could not decode uploaded image")
@@ -101,25 +221,11 @@ def process_document_image(
 
     cropped = False
     if auto_crop:
-        ratio = h / 500.0 if h > 500 else 1.0
-        small = cv2.resize(img, (max(1, int(w / ratio)), max(1, int(h / ratio))))
-        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-        blurred = cv2.GaussianBlur(gray, (5, 5), 0)
-        edged = cv2.Canny(blurred, 50, 150)
-
-        contours, _ = cv2.findContours(edged, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
-        contours = sorted(contours, key=cv2.contourArea, reverse=True)[:5]
-        img_area = small.shape[0] * small.shape[1]
-        doc_cnt = None
-        for cnt in contours:
-            peri = cv2.arcLength(cnt, True)
-            approx = cv2.approxPolyDP(cnt, 0.02 * peri, True)
-            if len(approx) == 4 and cv2.contourArea(approx) > img_area * 0.20:
-                doc_cnt = approx
-                break
-
-        if doc_cnt is not None:
-            pts = doc_cnt.reshape(4, 2).astype("float32") * ratio
+        ratio = max(h, w) / 600.0 if max(h, w) > 600 else 1.0
+        small = cv2.resize(img, (max(1, int(w / ratio)), max(1, int(h / ratio))), interpolation=cv2.INTER_AREA)
+        quad = _detect_document_quad(small)
+        if quad is not None:
+            pts = _pad_quad(quad * ratio, w, h, margin_frac=0.015)
             img = _four_point_transform(img, pts)
             cropped = True
 
@@ -296,6 +402,7 @@ def create_print_job_from_upload(db: Session, user: User, filename: str, content
     orig_path.write_bytes(content)
 
     source_pages = 1
+    auto_cropped = False
     if ext == ".pdf":
         doc = fitz.open(str(orig_path))
         source_pages = max(1, len(doc))
@@ -307,7 +414,8 @@ def create_print_job_from_upload(db: Session, user: User, filename: str, content
         processed_path = preview_path
     else:
         proc_img_path = prints_dir / f"{job_uid}_proc.jpg"
-        process_document_image(orig_path, proc_img_path, auto_crop=True, enhance_contrast=True, bw=False)
+        proc_meta = process_document_image(orig_path, proc_img_path, auto_crop=True, enhance_contrast=True, bw=False)
+        auto_cropped = bool(proc_meta.get("auto_cropped"))
         proc_key = f"prints/{job_uid}_proc.jpg"
         processed_path = proc_img_path
 
@@ -341,6 +449,7 @@ def create_print_job_from_upload(db: Session, user: User, filename: str, content
             "run_ocr": False,
             "enhance_contrast": True,
             "auto_crop": True,
+            "auto_cropped": auto_cropped,
         },
         sheets=cost_info["sheets"],
         cost=cost_info["cost"],
@@ -368,7 +477,7 @@ def update_print_job_options(db: Session, job: PrintJob, opts: dict[str, Any]) -
     if orig is not None and not is_pdf and image_flags_changed:
         proc_key = job.processed_path or f"prints/{orig.stem}_proc.jpg"
         proc = ensure_local_file(db, proc_key) or orig.with_name(orig.stem + "_proc.jpg")
-        process_document_image(
+        proc_meta = process_document_image(
             orig,
             proc,
             auto_crop=bool(opts.get("auto_crop", True)),
@@ -377,6 +486,9 @@ def update_print_job_options(db: Session, job: PrintJob, opts: dict[str, Any]) -
         )
         save_file_from_path(db, proc_key, proc, content_type="image/jpeg")
         job.processed_path = proc_key
+        opts = {**opts, "auto_cropped": bool(proc_meta.get("auto_cropped"))}
+    else:
+        opts = {**opts, "auto_cropped": bool(prev_opts.get("auto_cropped", False))}
 
     if orig is not None and opts.get("run_ocr") and not job.ocr_text:
         target = orig if is_pdf else (ensure_local_file(db, job.processed_path or "") or orig)

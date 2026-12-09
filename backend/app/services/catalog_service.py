@@ -1,18 +1,37 @@
-import difflib
-from html import escape as html_escape
 import io
+import re
 import textwrap
 import uuid
+from html import escape as html_escape
 from typing import Any
 
 import fitz  # PyMuPDF
 import httpx
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
-from app.core.database import is_postgres
 from app.models import Book, BookCopy, Loan
+from app.seed.engineering_books import PVPSIT_RACK_DIRECTORY
 from app.services.qr_service import generate_qr_png_bytes
+
+_RACK_META_MAP = {item["rack_no"]: item for item in PVPSIT_RACK_DIRECTORY}
+
+
+def _ensure_rich_description(book: Book) -> str:
+    raw = (book.description or "").strip()
+    if raw and len(raw) >= 90 and not raw.endswith("Core library reference title."):
+        return raw
+    rack_meta = _RACK_META_MAP.get(book.rack_no)
+    rack_label = rack_meta["short_label"] if rack_meta else f"Rack {book.rack_no}"
+    col_label = rack_meta["columns"].get(book.column_no, f"Column {book.column_no}") if rack_meta else f"Column {book.column_no}"
+    pub = f"Published by {book.publisher}" if book.publisher else "PVPSIT Central Library edition"
+    yr = f" ({book.year})" if book.year else ""
+    extra = f" {raw}" if raw and not raw.endswith("Core library reference title.") else ""
+    return (
+        f"'{book.title}' by {book.author} is a recommended reference in {col_label} ({rack_label}). "
+        f"Supports {book.subject} coursework, lab preparation, and semester exam study at PVPSIT Central Library.{extra} "
+        f"{pub}{yr} — shelved at Rack {book.rack_no}, Column {book.column_no}."
+    )
 
 
 def serialize_book(book: Book, include_copies: bool = False) -> dict[str, Any]:
@@ -28,7 +47,7 @@ def serialize_book(book: Book, include_copies: bool = False) -> dict[str, Any]:
         "subject": book.subject,
         "publisher": book.publisher,
         "year": book.year,
-        "description": book.description,
+        "description": _ensure_rich_description(book),
         "cover_url": book.cover_url,
         "rack_no": book.rack_no,
         "column_no": book.column_no,
@@ -44,6 +63,68 @@ def serialize_book(book: Book, include_copies: bool = False) -> dict[str, Any]:
     return data
 
 
+_TOKEN_RE = re.compile(r"[a-z0-9]+")
+
+
+def _damerau_levenshtein(a: str, b: str, max_dist: int = 2) -> int:
+    """Fast Damerau-Levenshtein edit distance with early exit above max_dist."""
+    la, lb = len(a), len(b)
+    if abs(la - lb) > max_dist:
+        return max_dist + 1
+    if a == b:
+        return 0
+    d = [[0] * (lb + 1) for _ in range(la + 1)]
+    for i in range(la + 1):
+        d[i][0] = i
+    for j in range(lb + 1):
+        d[0][j] = j
+    for i in range(1, la + 1):
+        row_min = max_dist + 1
+        for j in range(1, lb + 1):
+            cost = 0 if a[i - 1] == b[j - 1] else 1
+            val = min(
+                d[i - 1][j] + 1,      # deletion
+                d[i][j - 1] + 1,      # insertion
+                d[i - 1][j - 1] + cost,  # substitution
+            )
+            if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                val = min(val, d[i - 2][j - 2] + 1)  # adjacent transposition
+            d[i][j] = val
+            if val < row_min:
+                row_min = val
+        if row_min > max_dist:
+            return max_dist + 1
+    return d[la][lb]
+
+
+def _token_match_score(qt: str, hay_tokens: list[str]) -> float:
+    """Strict token matcher: exact, prefix, or 1-2 edit typo — rejects unrelated gibberish."""
+    best = 0.0
+    qlen = len(qt)
+    for ht in hay_tokens:
+        if qt == ht:
+            return 1.0
+        if qlen >= 2 and ht.startswith(qt):
+            # Prefix match (e.g. "algo" -> "algorithms", "db" -> "dbms")
+            if qlen >= 3 or len(ht) <= 4:
+                best = max(best, 0.92)
+                continue
+        if qlen >= 4 and qt in ht:
+            best = max(best, 0.86)
+            continue
+        # Typo tolerance ONLY for words of length >= 4
+        if qlen >= 4 and len(ht) >= 4:
+            if qlen <= 6:
+                dist = _damerau_levenshtein(qt, ht, max_dist=1)
+                if dist == 1 and (qt[0] == ht[0] or qt[-1] == ht[-1]):
+                    best = max(best, 0.78)
+            else:
+                dist = _damerau_levenshtein(qt, ht, max_dist=2)
+                if dist <= 2 and (dist / max(qlen, len(ht))) <= 0.25 and (qt[0] == ht[0] or dist == 1):
+                    best = max(best, 0.75)
+    return best
+
+
 def _fuzzy_score(query: str, book: Book) -> float:
     q = query.lower().strip()
     if not q:
@@ -53,35 +134,40 @@ def _fuzzy_score(query: str, book: Book) -> float:
     subject = (book.subject or "").lower()
     isbn = (book.isbn or "").lower()
 
-    if q == isbn and isbn:
+    q_alnum = "".join(ch for ch in q if ch.isalnum())
+    if isbn and q_alnum and (q_alnum == isbn or (len(q_alnum) >= 6 and q_alnum in isbn)):
         return 10.0
-    if q in title:
-        return 5.0 + (len(q) / max(len(title), 1))
-    if q in author:
-        return 4.0 + (len(q) / max(len(author), 1))
-    if q in subject:
-        return 3.0
 
-    # Token-level fuzzy match for voice/typo tolerance ("operating systm" -> "Operating System Concepts")
-    q_tokens = [t for t in q.split() if len(t) >= 2]
-    hay_tokens = (title + " " + author + " " + subject).split()
+    # Direct phrase substring match for queries >= 3 chars
+    if len(q) >= 3:
+        if q in title:
+            return 6.0 + (len(q) / max(len(title), 1))
+        if q in author:
+            return 5.0 + (len(q) / max(len(author), 1))
+        if q in subject:
+            return 4.0 + (len(q) / max(len(subject), 1))
+
+    q_tokens = _TOKEN_RE.findall(q)
     if not q_tokens:
         return 0.0
 
-    token_scores = []
+    rack_meta = _RACK_META_MAP.get(book.rack_no)
+    col_label = rack_meta["columns"].get(book.column_no, "") if rack_meta else ""
+    rack_label = rack_meta["short_label"] if rack_meta else ""
+    hay_text = f"{title} {author} {subject} {rack_label} {col_label}".lower()
+    hay_tokens = _TOKEN_RE.findall(hay_text)
+    if not hay_tokens:
+        return 0.0
+
+    # Strict ALL-token match: EVERY query word must match (prevents "operating zzzxxx" or gibberish matching)
+    scores: list[float] = []
     for qt in q_tokens:
-        best = max(
-            (difflib.SequenceMatcher(None, qt, ht).ratio() for ht in hay_tokens),
-            default=0.0,
-        )
-        token_scores.append(best)
-    avg_score = sum(token_scores) / len(token_scores)
-    whole_score = max(
-        difflib.SequenceMatcher(None, q, title).ratio(),
-        difflib.SequenceMatcher(None, q, author).ratio(),
-    )
-    score = max(avg_score, whole_score)
-    return score if score >= 0.58 else 0.0
+        ts = _token_match_score(qt, hay_tokens)
+        if ts <= 0.0:
+            return 0.0
+        scores.append(ts)
+
+    return 2.0 + (sum(scores) / len(scores))
 
 
 def search_books(
@@ -90,6 +176,7 @@ def search_books(
     subject: str | None = None,
     available_only: bool = False,
     rack_no: int | None = None,
+    column_no: int | None = None,
     limit: int = 40,
     offset: int = 0,
 ) -> dict[str, Any]:
@@ -98,43 +185,25 @@ def search_books(
         stmt = stmt.where(func.lower(Book.subject) == subject.lower())
     if rack_no is not None:
         stmt = stmt.where(Book.rack_no == rack_no)
+    if column_no is not None:
+        stmt = stmt.where(Book.column_no == column_no)
 
     query_clean = (q or "").strip()
 
-    if query_clean and is_postgres(db):
-        # Use PostgreSQL FTS + trigram similarity directly in SQL
-        stmt = (
-            stmt.where(
-                or_(
-                    text(
-                        "to_tsvector('english', coalesce(books.title,'') || ' ' || coalesce(books.author,'') || ' ' || coalesce(books.subject,'')) "
-                        "@@ plainto_tsquery('english', :q)"
-                    ),
-                    text("similarity(books.title, :q) > 0.22"),
-                    text("similarity(books.author, :q) > 0.22"),
-                    Book.title.ilike(f"%{query_clean}%"),
-                    Book.author.ilike(f"%{query_clean}%"),
-                    Book.isbn.ilike(f"%{query_clean}%"),
-                )
-            )
-            .params(q=query_clean)
-            .order_by(
-                text(
-                    "GREATEST(similarity(books.title, :q), similarity(books.author, :q)) DESC"
-                ).bindparams(q=query_clean)
-            )
-        )
-        books = list(db.scalars(stmt).all())
+    if rack_no is not None and not query_clean:
+        # When browsing a rack, order neatly by Column 1..5 and primary department textbooks first
+        books = list(db.scalars(stmt.order_by(Book.column_no.asc(), Book.id.asc())).all())
     else:
-        books = list(db.scalars(stmt.order_by(Book.id.desc())).all())
-        if query_clean:
-            scored = []
-            for b in books:
-                sc = _fuzzy_score(query_clean, b)
-                if sc > 0:
-                    scored.append((sc, b))
-            scored.sort(key=lambda x: x[0], reverse=True)
-            books = [b for _, b in scored]
+        books = list(db.scalars(stmt.order_by(Book.id.asc())).all())
+
+    if query_clean:
+        scored: list[tuple[float, Book]] = []
+        for b in books:
+            sc = _fuzzy_score(query_clean, b)
+            if sc > 0:
+                scored.append((sc, b))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        books = [b for _, b in scored]
 
     serialized = [serialize_book(b) for b in books]
     if available_only:

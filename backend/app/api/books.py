@@ -33,11 +33,21 @@ def list_books(
     subject: str | None = Query(default=None),
     available: bool = Query(default=False),
     rack_no: int | None = Query(default=None),
+    column_no: int | None = Query(default=None),
     limit: int = Query(default=36, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ):
-    return search_books(db, q=q, subject=subject, available_only=available, rack_no=rack_no, limit=limit, offset=offset)
+    return search_books(
+        db,
+        q=q,
+        subject=subject,
+        available_only=available,
+        rack_no=rack_no,
+        column_no=column_no,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.get("/subjects")

@@ -30,9 +30,43 @@ from app.models import (
     TodoItem,
     User,
 )
-from app.seed.engineering_books import ENGINEERING_BOOKS
+from app.seed.engineering_books import ENGINEERING_BOOKS, PVPSIT_RACK_DIRECTORY
 from app.services.catalog_service import isbn_to_cover_url
 from app.services.settings_service import DEFAULT_SETTINGS, set_settings
+
+_RACK_INFO_MAP = {r["rack_no"]: r for r in PVPSIT_RACK_DIRECTORY}
+
+_SUBJECT_OVERVIEW = {
+    "CSE": "Covers core computer science theory, worked examples, problem sets, and system design patterns aligned with B.Tech CSE & GATE syllabi.",
+    "IT": "Explores modern software systems, protocols, security architecture, and hands-on engineering practices for Information Technology students.",
+    "AI & ML": "Presents mathematical foundations, model architectures, practical algorithms, and real-world case studies in intelligent systems and data science.",
+    "ECE": "Details circuit analysis, semiconductor physics, signal processing, and communication system design with solved numerical problems.",
+    "EEE": "Provides thorough analytical derivations, phasor diagrams, machine characteristics, and industrial power engineering applications.",
+    "MECH": "Combines classical engineering mechanics, thermodynamic cycles, design tables, and manufacturing case studies for mechanical engineers.",
+    "CIVIL": "Includes IS-code design methodologies, structural load calculations, field testing procedures, and infrastructure engineering examples.",
+    "MBA": "Blends management frameworks, Indian and global business case studies, quantitative decision tools, and leadership practices.",
+    "Mathematics": "Features step-by-step proofs, engineering applications, and extensive university exam practice problems.",
+    "Physics": "Connects physical laws, quantum and optical phenomena, and laboratory experiments to modern engineering technologies.",
+    "Chemistry": "Examines engineering materials, electrochemistry, polymers, water treatment, and analytical instrumentation.",
+    "Engineering Drawing": "Teaches orthographic projections, isometric views, sectioning, and CAD drafting standards with clear step-by-step plates.",
+    "English & GRE": "Builds vocabulary, reading comprehension, analytical writing, and quantitative reasoning skills for placements and higher studies.",
+    "Humanities": "Examines professional ethics, engineering economics, industrial relations, and sustainable socio-technical decision-making.",
+}
+
+
+def _build_rich_description(title: str, author: str, subject: str, publisher: str | None, year: int | None, rack_no: int, col_no: int) -> str:
+    rack_meta = _RACK_INFO_MAP.get(rack_no, {})
+    dept_label = rack_meta.get("short_label", subject)
+    col_label = (rack_meta.get("columns") or {}).get(col_no, subject)
+    pub_part = f"Published by {publisher}" + (f" ({year})" if year else "") if publisher else (f"Published in {year}" if year else "PVPSIT Central Library Edition")
+    overview = _SUBJECT_OVERVIEW.get(
+        subject,
+        f"Part of the PVPSIT Central Library {subject} collection, shelved under {dept_label} ({col_label}) for student and faculty reference.",
+    )
+    return (
+        f"'{title}' by {author} is a key reference in {col_label} ({dept_label}). "
+        f"{overview} {pub_part} — located at Rack {rack_no}, Column {col_no}."
+    )
 
 SEED_DIR = Path(__file__).resolve().parent
 BX_SAMPLE_CSV = SEED_DIR / "bx_books_sample.csv"
@@ -119,7 +153,9 @@ def _seed_books(db: Session, rng: random.Random) -> list[Book]:
             subject=item["subject"],
             publisher=item.get("publisher"),
             year=item.get("year"),
-            description=f"Standard {item['subject']} reference textbook prescribed at PVPSIT Central Library.",
+            description=_build_rich_description(
+                item["title"], item["author"], item["subject"], item.get("publisher"), item.get("year"), item["rack_no"], item["column_no"]
+            ),
             cover_url=isbn_to_cover_url(isbn),
             rack_no=item["rack_no"],
             column_no=item["column_no"],
@@ -127,30 +163,45 @@ def _seed_books(db: Session, rng: random.Random) -> list[Book]:
         db.add(b)
         books.append(b)
 
-    # 2. Sample ~415 real books from BX-Books.csv (Racks 9-10 + overflow across 1-10)
+    # 2. General Reading & Humanities collection from BX-Books.csv — placed strictly in Rack 4
+    # (English, Humanities & General Reading) so Engineering/MBA racks contain 100% relevant textbooks!
     if BX_SAMPLE_CSV.exists():
         with BX_SAMPLE_CSV.open("r", encoding="utf-8") as f:
             reader = csv.DictReader(f)
+            added_general = 0
             for idx, row in enumerate(reader):
                 isbn = row["isbn"].strip()
-                subj = BX_SUBJECTS[idx % len(BX_SUBJECTS)]
-                rack = rng.randint(1, 10)
-                col = rng.randint(1, 5)
+                title = row["title"].strip()
+                author = row["author"].strip()
+                if not title or not author:
+                    continue
+                subj = "Humanities" if idx % 2 == 0 else "English & GRE"
+                rack = 4
+                col = 2 if idx % 2 == 0 else 4
                 b = Book(
                     isbn=isbn,
-                    title=row["title"].strip(),
-                    author=row["author"].strip(),
+                    title=title,
+                    author=author,
                     subject=subj,
                     publisher=row["publisher"].strip() or None,
                     year=int(row["year"]) if row["year"].isdigit() else None,
-                    description=f"{subj} collection volume published by {row['publisher'] or 'Academic Press'}.",
+                    description=_build_rich_description(
+                        title,
+                        author,
+                        subj,
+                        row["publisher"].strip() or None,
+                        int(row["year"]) if row["year"].isdigit() else None,
+                        rack,
+                        col,
+                    ),
                     cover_url=isbn_to_cover_url(isbn),
                     rack_no=rack,
                     column_no=col,
                 )
                 db.add(b)
                 books.append(b)
-                if len(books) >= 500:
+                added_general += 1
+                if added_general >= 24:
                     break
 
     db.flush()
@@ -230,17 +281,17 @@ def _seed_activity(
     for c in eng_copies:
         copies_by_book.setdefault(c.book_id, []).append(c)
 
-    # 1. Historical returned loans across the last 120 days (powers 2D & 3D analytics)
-    for _ in range(130):
+    # 1. Historical returned loans across the last 95 days (distinct 7d / 30d / 90d analytics)
+    for _ in range(150):
         borrower = rng.choice(members)
         copy = rng.choice(eng_copies)
-        days_ago = rng.randint(15, 115)
+        days_ago = rng.randint(1, 95)
         iss_at = now - timedelta(days=days_ago, hours=rng.randint(1, 6))
         due = (iss_at + timedelta(days=30)).date()
-        ret_days = rng.randint(5, 34)
+        ret_days = rng.randint(2, min(34, max(2, days_ago)))
         ret_at = iss_at + timedelta(days=ret_days)
         if ret_at >= now:
-            ret_at = now - timedelta(days=1)
+            ret_at = now - timedelta(hours=2)
         overdue = max(0, (ret_at.date() - due).days)
         db.add(
             Loan(
@@ -321,10 +372,11 @@ def _seed_activity(
             )
         )
 
-    # 4. Attendance sessions: 3 weeks of realistic entry/exit pairs + 4 students currently INSIDE
-    for day_off in range(1, 22):
+    # 4. Attendance sessions: full 86-day history (distinct 7d / 30d / 90d charts) + 4 students currently INSIDE
+    for day_off in range(1, 87):
         visit_day = now - timedelta(days=day_off)
-        daily_visitors = rng.sample(members, k=rng.randint(8, 16))
+        k_min, k_max = (8, 15) if day_off <= 14 else (5, 11)
+        daily_visitors = rng.sample(members, k=rng.randint(k_min, k_max))
         for u in daily_visitors:
             # Peak around 10am-4pm IST (4:30-10:30 UTC)
             start_hr_utc = rng.choice([4, 5, 5, 6, 7, 8, 9, 10, 11])
@@ -352,11 +404,11 @@ def _seed_activity(
             )
         )
 
-    # 5. Seat bookings (past completed, some no_show, and current active bookings)
-    for i in range(28):
+    # 5. Seat bookings (past completed & no_show spanning 85 days + current active bookings)
+    for i in range(52):
         u = rng.choice(students)
         seat = rng.choice(seats)
-        d_off = rng.randint(1, 14)
+        d_off = rng.randint(1, 85)
         s_start = (now - timedelta(days=d_off)).replace(hour=rng.choice([4, 6, 8, 10]), minute=0, second=0, microsecond=0)
         s_end = s_start + timedelta(hours=2)
         st = "no_show" if i % 6 == 0 else "completed"

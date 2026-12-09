@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
 import type { User } from '../types'
 
@@ -13,6 +14,7 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null)
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const qc = useQueryClient()
   const [user, setUser] = useState<User | null>(null)
   const [loading, setLoading] = useState(true)
 
@@ -29,22 +31,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     refresh()
-    const onUnauth = () => setUser(null)
+    const onUnauth = () => {
+      qc.clear()
+      setUser(null)
+    }
     window.addEventListener('slh:unauthorized', onUnauth)
     return () => window.removeEventListener('slh:unauthorized', onUnauth)
-  }, [])
+  }, [qc])
 
   const login = async (identifier: string, password: string) => {
     const res = await api<{ user: User }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ identifier, password }),
     })
+    // Purge any cached data from a previous account (seats, bookings, loans, print jobs, etc.)
+    qc.clear()
     setUser(res.user)
     return res.user
   }
 
   const logout = async () => {
     await api('/api/auth/logout', { method: 'POST' })
+    qc.clear()
     setUser(null)
   }
 

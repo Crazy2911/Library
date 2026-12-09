@@ -200,7 +200,9 @@ ENGINEERING_BOOKS: list[dict] = [
     {"isbn": "9789352534029", "title": "Quantitative Aptitude for Competitive Examinations", "author": "R. S. Aggarwal", "subject": "English & GRE", "publisher": "S. Chand", "year": 2020, "rack_no": 4, "column_no": 3},
     {"isbn": "9789352832163", "title": "A Modern Approach to Verbal & Non-Verbal Reasoning", "author": "R. S. Aggarwal", "subject": "English & GRE", "publisher": "S. Chand", "year": 2019, "rack_no": 4, "column_no": 3},
     {"isbn": "9780132145213", "title": "Engineering Ethics", "author": "Charles B. Fleddermann", "subject": "Humanities", "publisher": "Pearson", "year": 2012, "rack_no": 4, "column_no": 4},
+    {"isbn": "9788177581522", "title": "Professional Ethics and Human Values", "author": "M. Govindarajan, S. Natarajan, V. S. Senthilkumar", "subject": "Humanities", "publisher": "PHI Learning", "year": 2013, "rack_no": 4, "column_no": 4},
     {"isbn": "9780070699632", "title": "Managerial Economics and Financial Analysis (MEFA)", "author": "A. R. Aryasri", "subject": "Humanities", "publisher": "McGraw-Hill", "year": 2015, "rack_no": 4, "column_no": 5},
+    {"isbn": "9780198077800", "title": "Technical Communication: Principles and Practice", "author": "Meenakshi Raman, Sangeeta Sharma", "subject": "English & GRE", "publisher": "Oxford University Press", "year": 2015, "rack_no": 4, "column_no": 5},
 
     # ---- RACK 5: S&H · MATHS, PHYSICS, CHEMISTRY & ENGINEERING DRAWING ----
     {"isbn": "9788174091956", "title": "Higher Engineering Mathematics", "author": "B. S. Grewal", "subject": "Mathematics", "publisher": "Khanna Publishers", "year": 2018, "rack_no": 5, "column_no": 1},
@@ -249,6 +251,7 @@ ENGINEERING_BOOKS: list[dict] = [
     {"isbn": "9780073398174", "title": "Thermodynamics: An Engineering Approach", "author": "Yunus A. Çengel, Michael A. Boles", "subject": "MECH", "publisher": "McGraw-Hill", "year": 2014, "rack_no": 8, "column_no": 2},
     {"isbn": "9780073398105", "title": "Heat and Mass Transfer: Fundamentals & Applications", "author": "Yunus A. Çengel, Afshin J. Ghajar", "subject": "MECH", "publisher": "McGraw-Hill", "year": 2014, "rack_no": 8, "column_no": 2},
     {"isbn": "9780073398273", "title": "Fluid Mechanics", "author": "Frank M. White", "subject": "MECH", "publisher": "McGraw-Hill", "year": 2015, "rack_no": 8, "column_no": 3},
+    {"isbn": "9788131808153", "title": "A Textbook of Fluid Mechanics and Hydraulic Machines", "author": "R. K. Bansal", "subject": "MECH", "publisher": "Laxmi Publications", "year": 2018, "rack_no": 8, "column_no": 3},
     {"isbn": "9780073398204", "title": "Shigley's Mechanical Engineering Design", "author": "Richard G. Budynas, J. Keith Nisbett", "subject": "MECH", "publisher": "McGraw-Hill", "year": 2014, "rack_no": 8, "column_no": 4},
     {"isbn": "9789339205232", "title": "Theory of Machines", "author": "S. S. Rattan", "subject": "MECH", "publisher": "McGraw-Hill", "year": 2014, "rack_no": 8, "column_no": 4},
     {"isbn": "9780133128741", "title": "Manufacturing Engineering and Technology", "author": "Serope Kalpakjian, Steven R. Schmid", "subject": "MECH", "publisher": "Pearson", "year": 2013, "rack_no": 8, "column_no": 5},
@@ -257,9 +260,11 @@ ENGINEERING_BOOKS: list[dict] = [
 
     # ---- RACK 9: Civil Engineering ----
     {"isbn": "9780134610672", "title": "Structural Analysis", "author": "R. C. Hibbeler", "subject": "CIVIL", "publisher": "Pearson", "year": 2017, "rack_no": 9, "column_no": 1},
+    {"isbn": "9780134319650", "title": "Mechanics of Materials", "author": "R. C. Hibbeler", "subject": "CIVIL", "publisher": "Pearson", "year": 2016, "rack_no": 9, "column_no": 1},
     {"isbn": "9788121900058", "title": "Concrete Technology: Theory and Practice", "author": "M. S. Shetty", "subject": "CIVIL", "publisher": "S. Chand", "year": 2018, "rack_no": 9, "column_no": 2},
     {"isbn": "9789339205546", "title": "Limit State Design of Reinforced Concrete", "author": "P. C. Varghese", "subject": "CIVIL", "publisher": "PHI Learning", "year": 2014, "rack_no": 9, "column_no": 2},
     {"isbn": "9780070601697", "title": "Design of Steel Structures", "author": "N. Subramanian", "subject": "CIVIL", "publisher": "Oxford University Press", "year": 2016, "rack_no": 9, "column_no": 3},
+    {"isbn": "9788180141966", "title": "Building Construction", "author": "B. C. Punmia, Ashok Kumar Jain", "subject": "CIVIL", "publisher": "Laxmi Publications", "year": 2016, "rack_no": 9, "column_no": 3},
     {"isbn": "9788170087915", "title": "Soil Mechanics and Foundations", "author": "B. C. Punmia, Ashok Kumar Jain", "subject": "CIVIL", "publisher": "Laxmi Publications", "year": 2017, "rack_no": 9, "column_no": 4},
     {"isbn": "9788170088530", "title": "Surveying Vol. 1 & 2", "author": "B. C. Punmia", "subject": "CIVIL", "publisher": "Laxmi Publications", "year": 2016, "rack_no": 9, "column_no": 4},
     {"isbn": "9788185240800", "title": "Highway Engineering", "author": "S. K. Khanna, C. E. G. Justo", "subject": "CIVIL", "publisher": "Nem Chand & Bros", "year": 2015, "rack_no": 9, "column_no": 5},
@@ -268,7 +273,9 @@ ENGINEERING_BOOKS: list[dict] = [
 
     # ---- RACK 10: MBA & Management Sciences ----
     {"isbn": "9780133856460", "title": "Marketing Management", "author": "Philip Kotler, Kevin Lane Keller", "subject": "MBA", "publisher": "Pearson", "year": 2016, "rack_no": 10, "column_no": 1},
+    {"isbn": "9780134734828", "title": "Consumer Behavior", "author": "Leon G. Schiffman, Joseph Wisenblit", "subject": "MBA", "publisher": "Pearson", "year": 2019, "rack_no": 10, "column_no": 1},
     {"isbn": "9788125916581", "title": "Financial Management", "author": "I. M. Pandey", "subject": "MBA", "publisher": "Vikas Publishing", "year": 2015, "rack_no": 10, "column_no": 2},
+    {"isbn": "9780078034770", "title": "Principles of Corporate Finance", "author": "Richard A. Brealey, Stewart C. Myers, Franklin Allen", "subject": "MBA", "publisher": "McGraw-Hill", "year": 2019, "rack_no": 10, "column_no": 2},
     {"isbn": "9780134235455", "title": "Human Resource Management", "author": "Gary Dessler", "subject": "MBA", "publisher": "Pearson", "year": 2017, "rack_no": 10, "column_no": 3},
     {"isbn": "9780134729329", "title": "Organizational Behavior", "author": "Stephen P. Robbins, Timothy A. Judge", "subject": "MBA", "publisher": "Pearson", "year": 2018, "rack_no": 10, "column_no": 3},
     {"isbn": "9780134130422", "title": "Operations Management: Sustainability and Supply Chain", "author": "Jay Heizer, Barry Render, Chuck Munson", "subject": "MBA", "publisher": "Pearson", "year": 2017, "rack_no": 10, "column_no": 4},

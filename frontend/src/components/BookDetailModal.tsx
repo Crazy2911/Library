@@ -140,7 +140,22 @@ export function BookDetailModal({ bookId, onClose, onSelectBook }: Props) {
                   </p>
                 )}
 
-                {book.description && <p className="text-xs leading-relaxed text-[#5C513D]">{book.description}</p>}
+                {/* Rich Book Description Card */}
+                <div className="rounded-2xl border border-amber-200/80 bg-white p-3.5">
+                  <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#8C7E65]">
+                    About This Book
+                  </p>
+                  <p className="mt-1 text-xs leading-relaxed text-[#473D2B]">
+                    {book.description ||
+                      `'${book.title}' by ${book.author} is part of the PVPSIT Central Library ${book.subject} collection, shelved under ${getRackColumnTitle(book.rack_no, book.column_no)} at Rack ${book.rack_no}, Column ${book.column_no}.`}
+                  </p>
+                  {book.publisher && (
+                    <p className="mt-1.5 text-[11px] font-medium text-[#786B53]">
+                      Publisher: <strong className="text-[#473D2B]">{book.publisher}</strong>
+                      {book.year ? ` · Edition / Year: ${book.year}` : ''}
+                    </p>
+                  )}
+                </div>
               </div>
             </div>
 

@@ -43,38 +43,42 @@ def get_admin_analytics(db: Session, days: int = 30, user_query: str = "") -> di
     # Inside now
     inside_now = db.query(AttendanceSession).filter(AttendanceSession.exit_at.is_(None)).count()
 
-    # Print revenue
+    # Print revenue (all-time + selected period)
     print_jobs = db.query(PrintJob).all()
     paid_jobs = [p for p in print_jobs if p.status in ("paid", "printed")]
     total_print_revenue = sum(p.cost for p in paid_jobs)
+    period_print_revenue = sum(p.cost for p in paid_jobs if _ensure_utc(p.created_at) >= since)
     today_print_revenue = sum(
         p.cost for p in paid_jobs if _ensure_utc(p.created_at).date() == today
     )
 
-    # 1. Most borrowed books
+    # 1. Circulation analytics strictly scoped to the selected `days` window
     book_counts: Counter[str] = Counter()
     dept_counts: Counter[str] = Counter()
     borrow_by_day: dict[str, int] = defaultdict(int)
     overdue_by_day: dict[str, int] = defaultdict(int)
     top_borrowers: Counter[tuple[str, str, str]] = Counter()
     subject_month: dict[tuple[str, str], int] = defaultdict(int)
+    period_borrows = 0
 
     for l in all_loans:
+        iss = _ensure_utc(l.issued_at)
+        if iss < since:
+            continue
+        period_borrows += 1
         title = l.copy.book.title
         subj = l.copy.book.subject
         book_counts[title] += 1
         dept_counts[l.user.department] += 1
         top_borrowers[(l.user.name, l.user.roll_no, l.user.department)] += 1
 
-        iss = _ensure_utc(l.issued_at)
         month_label = iss.strftime("%b %Y")
         subject_month[(subj, month_label)] += 1
 
-        if iss >= since:
-            day_str = iss.date().isoformat()
-            borrow_by_day[day_str] += 1
-            if l.due_date < today and (l.returned_at is None or l.returned_at.date() > l.due_date):
-                overdue_by_day[day_str] += 1
+        day_str = iss.date().isoformat()
+        borrow_by_day[day_str] += 1
+        if l.due_date < today and (l.returned_at is None or l.returned_at.date() > l.due_date):
+            overdue_by_day[day_str] += 1
 
     most_borrowed = [{"title": t[:36], "count": c} for t, c in book_counts.most_common(8)]
     department_usage = [{"department": d, "borrows": c} for d, c in dept_counts.most_common()]
@@ -83,20 +87,46 @@ def get_admin_analytics(db: Session, days: int = 30, user_query: str = "") -> di
         for (n, r, dep), c in top_borrowers.most_common(8)
     ]
 
-    # Borrow & overdue trend series across date range
+    # Borrow & overdue trend series across the FULL selected window:
+    # - 7d / 30d: daily points
+    # - >30d (e.g. 90d): 7-day weekly buckets covering all `days` days cleanly
     trend_days = []
-    for offset in range(min(days, 30) - 1, -1, -1):
-        d = (today - timedelta(days=offset)).isoformat()
-        trend_days.append(
-            {
-                "date": d[5:],  # MM-DD
-                "full_date": d,
-                "borrows": borrow_by_day.get(d, 0),
-                "overdue": overdue_by_day.get(d, 0),
-            }
-        )
+    if days <= 31:
+        for offset in range(days - 1, -1, -1):
+            d_obj = today - timedelta(days=offset)
+            d = d_obj.isoformat()
+            trend_days.append(
+                {
+                    "date": d_obj.strftime("%b %d") if days <= 10 else d[5:],
+                    "full_date": d,
+                    "borrows": borrow_by_day.get(d, 0),
+                    "overdue": overdue_by_day.get(d, 0),
+                }
+            )
+    else:
+        start_d = today - timedelta(days=days - 1)
+        cur = start_d
+        while cur <= today:
+            wk_end = min(today, cur + timedelta(days=6))
+            b_sum = 0
+            o_sum = 0
+            walk = cur
+            while walk <= wk_end:
+                iso = walk.isoformat()
+                b_sum += borrow_by_day.get(iso, 0)
+                o_sum += overdue_by_day.get(iso, 0)
+                walk += timedelta(days=1)
+            trend_days.append(
+                {
+                    "date": cur.strftime("%b %d"),
+                    "full_date": f"{cur.isoformat()} to {wk_end.isoformat()}",
+                    "borrows": b_sum,
+                    "overdue": o_sum,
+                }
+            )
+            cur = wk_end + timedelta(days=1)
 
-    # 2. Attendance: peak hours + time spent per day + per user
+    # 2. Attendance: peak hours + time spent per day + per user (strictly within `days`)
     sessions = (
         db.query(AttendanceSession)
         .options(selectinload(AttendanceSession.user))
@@ -140,16 +170,39 @@ def get_admin_analytics(db: Session, days: int = 30, user_query: str = "") -> di
     ]
 
     time_spent_daily = []
-    for d in sorted(day_durations.keys())[-14:]:
-        vals = day_durations[d]
-        time_spent_daily.append(
-            {
-                "date": d[5:],
-                "avg_minutes": round(sum(vals) / len(vals), 1),
-                "total_minutes": sum(vals),
-                "visits": len(vals),
-            }
-        )
+    if days <= 31:
+        for offset in range(days - 1, -1, -1):
+            d_obj = today - timedelta(days=offset)
+            iso = d_obj.isoformat()
+            vals = day_durations.get(iso, [])
+            if vals or days <= 14:
+                time_spent_daily.append(
+                    {
+                        "date": d_obj.strftime("%b %d") if days <= 10 else iso[5:],
+                        "avg_minutes": round(sum(vals) / len(vals), 1) if vals else 0.0,
+                        "total_minutes": sum(vals),
+                        "visits": len(vals),
+                    }
+                )
+    else:
+        start_d = today - timedelta(days=days - 1)
+        cur = start_d
+        while cur <= today:
+            wk_end = min(today, cur + timedelta(days=6))
+            vals: list[int] = []
+            walk = cur
+            while walk <= wk_end:
+                vals.extend(day_durations.get(walk.isoformat(), []))
+                walk += timedelta(days=1)
+            time_spent_daily.append(
+                {
+                    "date": cur.strftime("%b %d"),
+                    "avg_minutes": round(sum(vals) / len(vals), 1) if vals else 0.0,
+                    "total_minutes": sum(vals),
+                    "visits": len(vals),
+                }
+            )
+            cur = wk_end + timedelta(days=1)
 
     per_student_time = list(user_durations.values())
     if user_query.strip():
@@ -161,7 +214,7 @@ def get_admin_analytics(db: Session, days: int = 30, user_query: str = "") -> di
 
     # 3. Seat analytics (SeatFinderSRM formulas: occupancy %, no-show rate)
     total_seats = db.query(Seat).filter(Seat.is_active.is_(True)).count()
-    seat_bookings = db.query(SeatBooking).filter(SeatBooking.created_at >= since).all()
+    seat_bookings = db.query(SeatBooking).filter(SeatBooking.slot_start >= since).all()
     total_seat_bks = len(seat_bookings)
     no_show_bks = sum(1 for b in seat_bookings if b.status == "no_show")
     checked_in_bks = sum(1 for b in seat_bookings if b.status in ("checked_in", "completed"))
@@ -183,8 +236,11 @@ def get_admin_analytics(db: Session, days: int = 30, user_query: str = "") -> di
         "no_show_rate_pct": round((no_show_bks / total_seat_bks) * 100, 1) if total_seat_bks else 0.0,
     }
 
-    # 4. 3D bar chart data: books borrowed per subject × month
-    subjects_top = [s for s, _ in Counter({s: c for (s, _), c in subject_month.items()}).most_common(6)]
+    # 4. 3D bar chart data: books borrowed per subject × month within selected `days`
+    subj_totals: Counter[str] = Counter()
+    for (s, _), c in subject_month.items():
+        subj_totals[s] += c
+    subjects_top = [s for s, _ in subj_totals.most_common(6)]
     months_seen = sorted(
         {m for (_, m) in subject_month.keys()},
         key=lambda m: datetime.strptime(m, "%b %Y"),
@@ -203,6 +259,7 @@ def get_admin_analytics(db: Session, days: int = 30, user_query: str = "") -> di
             )
 
     return {
+        "days": days,
         "kpis": {
             "total_titles": total_titles,
             "total_copies": total_copies,
@@ -214,8 +271,10 @@ def get_admin_analytics(db: Session, days: int = 30, user_query: str = "") -> di
             "students_count": students_count,
             "faculty_count": faculty_count,
             "active_members_period": len(active_member_ids),
+            "period_borrows": period_borrows,
             "inside_now": inside_now,
             "total_print_revenue": total_print_revenue,
+            "period_print_revenue": period_print_revenue,
             "today_print_revenue": today_print_revenue,
         },
         "most_borrowed": most_borrowed,
@@ -224,7 +283,7 @@ def get_admin_analytics(db: Session, days: int = 30, user_query: str = "") -> di
         "top_borrowers": top_members,
         "peak_hours": peak_hours,
         "time_spent_daily": time_spent_daily,
-        "per_student_time": per_student_time[:15],
+        "per_student_time": per_student_time,
         "seat_stats": seat_stats,
         "bars_3d": {
             "subjects": subjects_top,

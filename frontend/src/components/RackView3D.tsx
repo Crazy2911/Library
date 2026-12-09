@@ -144,6 +144,7 @@ interface RackView3DProps {
   targetRack?: number
   targetColumn?: number
   targetTitle?: string
+  selectedRack?: number | null
   heatmapCells?: RackHeatmapCell[]
   heightClass?: string
   onSelectBay?: (rackNo: number, columnNo: number) => void
@@ -211,6 +212,7 @@ export const RackView3D: React.FC<RackView3DProps> = ({
   targetRack = 1,
   targetColumn = 1,
   targetTitle,
+  selectedRack = null,
   heatmapCells = [],
   heightClass = 'h-[420px]',
   onSelectBay,
@@ -372,12 +374,31 @@ export const RackView3D: React.FC<RackView3DProps> = ({
       const rackGroup = new THREE.Group()
       rackGroup.position.set(rx, 0, rz)
 
+      let rackIssued = 0
+      let rackTitles = 0
+      for (let col = 1; col <= 5; col++) {
+        const cell = heatMap.get(`${rack}-${col}`)
+        rackIssued += cell?.issued_copies ?? 0
+        rackTitles += cell?.total_titles ?? cell?.titles_count ?? 10
+      }
+
+      const rackWholeData = {
+        rack,
+        col: 0,
+        label: info.label,
+        colGroup: 'All Columns',
+        issued: rackIssued,
+        titles: rackTitles,
+      }
+
       for (const ux of [-1.76, 0, 1.76]) {
         const up = new THREE.Mesh(uprightGeo, frameMat)
         up.position.set(ux, 1.475, 0)
         up.castShadow = !isSoftwareGl
         up.receiveShadow = true
+        up.userData = rackWholeData
         rackGroup.add(up)
+        pickables.push(up)
       }
 
       for (const sy of [0.12, 0.96, 1.84, 2.86]) {
@@ -385,10 +406,13 @@ export const RackView3D: React.FC<RackView3DProps> = ({
         deck.position.set(0, sy, 0)
         deck.castShadow = !isSoftwareGl
         deck.receiveShadow = true
+        deck.userData = rackWholeData
         rackGroup.add(deck)
+        pickables.push(deck)
       }
 
-      const isTargetRack = mode === 'locator' && rack === targetRack
+      const isTargetRack =
+        (mode === 'locator' && rack === targetRack) || (mode === 'heatmap' && selectedRack === rack)
       const plaqueTex = makePlaqueTexture(`RACK ${rack}`, info.label, isTargetRack, maxAniso)
       const plaqueMat = new THREE.MeshStandardMaterial({
         map: plaqueTex,
@@ -398,7 +422,9 @@ export const RackView3D: React.FC<RackView3DProps> = ({
       disposables.push(plaqueTex, plaqueMat)
       const plaque = new THREE.Mesh(plaqueGeo, plaqueMat)
       plaque.position.set(0, 3.22, 0)
+      plaque.userData = rackWholeData
       rackGroup.add(plaque)
+      pickables.push(plaque)
 
       for (let col = 1; col <= 5; col++) {
         const bx = (col - 3) * 0.66
@@ -456,7 +482,9 @@ export const RackView3D: React.FC<RackView3DProps> = ({
           } else if (tierY === 1.24) {
             const spine = new THREE.Mesh(spineDetailGeo, frameMat)
             spine.position.set(bx + 0.16, tierY, 0.01)
+            spine.userData = { rack, col, label: info.label, colGroup, issued, titles }
             rackGroup.add(spine)
+            pickables.push(spine)
           }
         }
       }
@@ -581,7 +609,16 @@ export const RackView3D: React.FC<RackView3DProps> = ({
       }
     }
 
+    let downX = 0
+    let downY = 0
+    const handlePointerDown = (e: PointerEvent) => {
+      downX = e.clientX
+      downY = e.clientY
+    }
+
     const handleClick = (e: MouseEvent) => {
+      // Ignore orbit-drag releases so dragging doesn't unintentionally select a rack
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return
       const rect = renderer.domElement.getBoundingClientRect()
       pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1
       pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1
@@ -593,6 +630,7 @@ export const RackView3D: React.FC<RackView3DProps> = ({
       }
     }
 
+    renderer.domElement.addEventListener('pointerdown', handlePointerDown)
     renderer.domElement.addEventListener('pointermove', handlePointerMove)
     renderer.domElement.addEventListener('click', handleClick)
 
@@ -614,12 +652,13 @@ export const RackView3D: React.FC<RackView3DProps> = ({
       clearTimeout(frameId)
       resizeObserver.disconnect()
       controls.dispose()
+      renderer.domElement.removeEventListener('pointerdown', handlePointerDown)
       renderer.domElement.removeEventListener('pointermove', handlePointerMove)
       renderer.domElement.removeEventListener('click', handleClick)
       disposables.forEach((d) => d.dispose())
       renderer.dispose()
     }
-  }, [mode, targetRack, targetColumn, heatmapCells])
+  }, [mode, targetRack, targetColumn, selectedRack, heatmapCells])
 
   if (webglError) {
     return (
@@ -649,7 +688,11 @@ export const RackView3D: React.FC<RackView3DProps> = ({
         )}
         {hoveredBay && (
           <div className="font-mono text-[11px] font-bold text-[#B45309] mt-0.5 tabular-nums">
-            Rack {hoveredBay.rack} · Col {hoveredBay.col} ({hoveredBay.colGroup}) — {hoveredBay.issued} issued / {hoveredBay.titles} titles
+            Rack {hoveredBay.rack}{' '}
+            {hoveredBay.col > 0
+              ? `· Col ${hoveredBay.col} (${hoveredBay.colGroup})`
+              : `(${hoveredBay.label}) · All Columns`}{' '}
+            — {hoveredBay.issued} issued / {hoveredBay.titles} titles
           </div>
         )}
       </div>

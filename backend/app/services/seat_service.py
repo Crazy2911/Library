@@ -18,27 +18,36 @@ def _ensure_utc(dt: datetime) -> datetime:
 
 
 def release_stale_bookings(db: Session, now: datetime | None = None) -> dict[str, int]:
-    """Auto-release confirmed bookings with no check-in > no_show_minutes after slot_start,
+    """Auto-release confirmed bookings with no check-in > no_show_minutes after max(slot_start, created_at),
     and mark ended checked_in bookings as completed."""
     now_utc = _ensure_utc(now or datetime.now(timezone.utc))
     no_show_min = int(get_all_settings(db).get("no_show_minutes", 10))
     cutoff = now_utc - timedelta(minutes=no_show_min)
 
-    no_shows = (
+    candidates = (
         db.query(SeatBooking)
         .filter(SeatBooking.status == "confirmed", SeatBooking.slot_start < cutoff)
         .all()
     )
-    for b in no_shows:
-        b.status = "no_show"
-        db.add(
-            Notification(
-                user_id=b.user_id,
-                title="Seat Reservation Auto-Released",
-                body=f"Seat {b.seat.block}-{b.seat.seat_no} was released because you did not check in within {no_show_min} minutes.",
-                link="/seats",
+    no_shows: list[SeatBooking] = []
+    for b in candidates:
+        # If a student books an already-started current slot, give full no_show_min grace from created_at
+        # (unless the slot itself has already ended).
+        created_utc = _ensure_utc(b.created_at) if b.created_at else _ensure_utc(b.slot_start)
+        slot_start_utc = _ensure_utc(b.slot_start)
+        slot_end_utc = _ensure_utc(b.slot_end)
+        grace_anchor = max(slot_start_utc, created_utc)
+        if slot_end_utc <= now_utc or grace_anchor < cutoff:
+            b.status = "no_show"
+            no_shows.append(b)
+            db.add(
+                Notification(
+                    user_id=b.user_id,
+                    title="Seat Reservation Auto-Released",
+                    body=f"Seat {b.seat.block}-{b.seat.seat_no} was released because you did not check in within {no_show_min} minutes.",
+                    link="/seats",
+                )
             )
-        )
 
     completed = (
         db.query(SeatBooking)
@@ -57,6 +66,7 @@ def list_seats_with_status(
     db: Session,
     slot_start: datetime | None = None,
     slot_end: datetime | None = None,
+    current_user: User | None = None,
 ) -> list[dict[str, Any]]:
     release_stale_bookings(db)
     now_utc = datetime.now(timezone.utc)
@@ -73,13 +83,19 @@ def list_seats_with_status(
         )
         .all()
     )
-    status_by_seat: dict[int, str] = {}
-    for b in active_bookings:
-        status_by_seat[b.seat_id] = "occupied" if b.status == "checked_in" else "reserved"
+    booking_by_seat: dict[int, SeatBooking] = {b.seat_id: b for b in active_bookings}
 
     out = []
     for s in seats:
-        st = "maintenance" if not s.is_active else status_by_seat.get(s.id, "available")
+        bk = booking_by_seat.get(s.id)
+        if not s.is_active:
+            st = "maintenance"
+        elif bk:
+            st = "occupied" if bk.status == "checked_in" else "reserved"
+        else:
+            st = "available"
+        is_mine = bool(bk and current_user and bk.user_id == current_user.id)
+        is_admin = bool(current_user and current_user.role == "admin")
         out.append(
             {
                 "id": s.id,
@@ -92,6 +108,9 @@ def list_seats_with_status(
                 "desk_qr_token": s.desk_qr_token,
                 "is_active": s.is_active,
                 "current_status": st,
+                "is_mine": is_mine,
+                "my_booking_id": bk.id if is_mine else None,
+                "booked_by": f"{bk.user.name} ({bk.user.roll_no})" if (bk and is_admin and bk.user) else None,
             }
         )
     return out
@@ -142,10 +161,16 @@ def book_seats(
         raise ValueError("Select at least one seat")
     s_start = _ensure_utc(slot_start)
     s_end = _ensure_utc(slot_end)
+    now_utc = datetime.now(timezone.utc)
     if s_end <= s_start:
         raise ValueError("End time must be after start time")
+    if s_end <= now_utc:
+        raise ValueError("Cannot book a time slot that has already ended. Please pick a current or upcoming slot.")
     if (s_end - s_start) > timedelta(hours=6):
         raise ValueError("Maximum single reservation duration is 6 hours")
+
+    # Release stale bookings before checking conflicts so expired no-shows don't block valid seats
+    release_stale_bookings(db, now=now_utc)
 
     unique_ids = list(dict.fromkeys(seat_ids))
 
@@ -264,11 +289,11 @@ def serialize_booking(bk: SeatBooking) -> dict[str, Any]:
         "user_id": bk.user_id,
         "user_name": bk.user.name,
         "user_roll_no": bk.user.roll_no,
-        "slot_start": bk.slot_start,
-        "slot_end": bk.slot_end,
+        "slot_start": _ensure_utc(bk.slot_start),
+        "slot_end": _ensure_utc(bk.slot_end),
         "status": bk.status,
         "checkin_token": bk.checkin_token,
-        "checked_in_at": bk.checked_in_at,
+        "checked_in_at": _ensure_utc(bk.checked_in_at) if bk.checked_in_at else None,
     }
 
 

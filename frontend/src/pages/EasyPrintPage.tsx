@@ -64,6 +64,8 @@ export function EasyPrintPage() {
       setColor(Boolean(job.options.color))
       setPps(job.options.pages_per_sheet || 1)
       setCopies(job.options.copies || 1)
+      setAutoCrop(job.options.auto_crop !== false)
+      setEnhance(job.options.enhance_contrast !== false)
       setStep(2)
       setPreviewSalt((s) => s + 1)
       qc.invalidateQueries({ queryKey: ['my-print-jobs'] })
@@ -200,13 +202,26 @@ export function EasyPrintPage() {
       {step === 2 && activeJob && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           <div className="card p-4">
-            <div className="mb-3 flex items-center justify-between">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-bold text-slate-700">
                 Processed Preview · {activeJob.file_name} ({activeJob.source_pages} pg)
               </span>
-              {updateOptsMut.isPending && (
-                <span className="text-[11px] font-medium text-blue-600">Updating preview…</span>
-              )}
+              <div className="flex items-center gap-2">
+                {!activeJob.file_name.toLowerCase().endsWith('.pdf') && autoCrop && (
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                      activeJob.options.auto_cropped
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    {activeJob.options.auto_cropped ? 'Page Auto-Cropped' : 'Full Frame Kept (Safe)'}
+                  </span>
+                )}
+                {updateOptsMut.isPending && (
+                  <span className="text-[11px] font-medium text-blue-600">Updating preview…</span>
+                )}
+              </div>
             </div>
             <div className="flex min-h-[300px] items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-100 p-3">
               <img

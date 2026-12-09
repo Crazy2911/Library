@@ -105,6 +105,11 @@ def test_fuzzy_search_and_book_creation():
     assert res["total"] == 1
     assert res["items"][0]["title"] == "Operating System Concepts"
     assert res["items"][0]["available_copies"] == 3
+
+    # Irrelevant / gibberish queries MUST return 0 matches (no false positives)
+    for bad_q in ["qwertyxyz", "asdfgh", "zzzz", "operating zzzxxx", "banana"]:
+        bad = search_books(db, q=bad_q)
+        assert bad["total"] == 0, f"Unexpected match for irrelevant query {bad_q!r}: {bad['items']}"
     db.close()
 
 
@@ -237,7 +242,12 @@ def test_seat_no_show_auto_release():
     bks = book_seats(db, s1, [seats[0].id], past_start, past_end)
     assert bks[0].status == "confirmed"
 
-    res = release_stale_bookings(db)
+    # Freshly booked mid-slot gets a 10-minute check-in grace period instead of vanishing immediately
+    res_immediate = release_stale_bookings(db)
+    assert res_immediate["no_show_released"] == 0
+
+    # Once > 10 minutes pass after booking/start without check-in, it is auto-released as no_show
+    res = release_stale_bookings(db, now=datetime.now(timezone.utc) + timedelta(minutes=15))
     assert res["no_show_released"] == 1
     db.refresh(bks[0])
     assert bks[0].status == "no_show"
@@ -359,3 +369,75 @@ def test_stateless_cloud_file_persistence_and_health():
     assert fetched.status_code == 200
     assert fetched.content[:8] == b"\x89PNG\r\n\x1a\n"
     assert disk_file.exists()  # Re-hydrated into local disk cache automatically!
+
+
+def test_analytics_30d_vs_90d_multiaccount_seats_and_autocrop(tmp_path):
+    import cv2
+    import numpy as np
+    from app.services.analytics_service import get_admin_analytics
+    from app.services.print_service import process_document_image
+    from app.services.seat_service import cancel_booking, list_seats_with_status
+
+    db = TestingSessionLocal()
+    admin = _make_user(db, "ADM10", "admin", "LIB")
+    s1 = _make_user(db, "S101", "student", "CSE")
+    s2 = _make_user(db, "S102", "student", "ECE")
+    book = create_book_with_copies(
+        db,
+        {"title": "Signals and Systems", "author": "Oppenheim", "subject": "ECE", "rack_no": 6, "column_no": 3, "total_copies": 2},
+    )
+    copy = db.query(BookCopy).filter(BookCopy.book_id == book.id).first()
+    now_utc = datetime.now(timezone.utc)
+
+    # Loan 1: 5 days ago (visible in 7d, 30d, 90d)
+    db.add(Loan(copy_id=copy.id, user_id=s1.id, issued_at=now_utc - timedelta(days=5), due_date=date.today() + timedelta(days=25), issued_by=admin.id))
+    # Loan 2: 60 days ago (visible ONLY in 90d, NOT in 30d!)
+    db.add(Loan(copy_id=copy.id, user_id=s2.id, issued_at=now_utc - timedelta(days=60), due_date=date.today() - timedelta(days=30), returned_at=now_utc - timedelta(days=40), issued_by=admin.id))
+    db.commit()
+
+    a30 = get_admin_analytics(db, days=30)
+    a90 = get_admin_analytics(db, days=90)
+    assert a30["kpis"]["period_borrows"] == 1
+    assert a90["kpis"]["period_borrows"] == 2
+    assert len(a30["borrow_trend"]) == 30
+    assert len(a90["borrow_trend"]) != len(a30["borrow_trend"])
+    assert sum(p["borrows"] for p in a90["borrow_trend"]) == 2
+
+    # Multi-account seat isolation: s1 books a seat, s2 sees it reserved (is_mine=False) and cannot cancel it
+    seats = create_seat_block(db, "Ground Floor", "MultiTest", "general", 1, 2)
+    slot_start = now_utc + timedelta(minutes=15)
+    slot_end = slot_start + timedelta(hours=2)
+    bks = book_seats(db, s1, [seats[0].id], slot_start, slot_end)
+
+    view_s1 = {s["id"]: s for s in list_seats_with_status(db, slot_start, slot_end, current_user=s1)}
+    view_s2 = {s["id"]: s for s in list_seats_with_status(db, slot_start, slot_end, current_user=s2)}
+    assert view_s1[seats[0].id]["is_mine"] is True
+    assert view_s1[seats[0].id]["current_status"] == "reserved"
+    assert view_s2[seats[0].id]["is_mine"] is False
+    assert view_s2[seats[0].id]["current_status"] == "reserved"
+    with pytest.raises(ValueError, match="only cancel your own"):
+        cancel_booking(db, bks[0].id, s2)
+    db.close()
+
+    # Auto-crop check 1: white paper sheet on dark wooden desk -> cleanly cropped to page
+    desk_img = np.full((900, 700, 3), (45, 60, 85), dtype=np.uint8)
+    pts = np.array([[110, 120], [580, 145], [565, 790], [95, 765]], dtype=np.int32)
+    cv2.fillConvexPoly(desk_img, pts, (242, 240, 235))
+    cv2.putText(desk_img, "PVPSIT Notes", (180, 320), cv2.FONT_HERSHEY_SIMPLEX, 1.4, (30, 30, 30), 3)
+    src1 = tmp_path / "desk_page.jpg"
+    dst1 = tmp_path / "desk_page_out.jpg"
+    cv2.imwrite(str(src1), desk_img)
+    meta1 = process_document_image(src1, dst1, auto_crop=True, enhance_contrast=True, bw=False)
+    assert meta1["auto_cropped"] is True
+    assert 420 <= meta1["width"] <= 540 and 580 <= meta1["height"] <= 720
+
+    # Auto-crop check 2: already tightly framed white page with an inner diagram box -> does NOT clip into inner box!
+    full_page = np.full((900, 700, 3), (248, 248, 248), dtype=np.uint8)
+    cv2.rectangle(full_page, (160, 220), (540, 560), (40, 40, 40), 4)
+    cv2.putText(full_page, "Header Line", (60, 70), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (20, 20, 20), 2)
+    src2 = tmp_path / "full_page.jpg"
+    dst2 = tmp_path / "full_page_out.jpg"
+    cv2.imwrite(str(src2), full_page)
+    meta2 = process_document_image(src2, dst2, auto_crop=True, enhance_contrast=True, bw=False)
+    assert meta2["auto_cropped"] is False
+    assert meta2["width"] == 700 and meta2["height"] == 900

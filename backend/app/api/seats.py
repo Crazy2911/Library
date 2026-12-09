@@ -30,9 +30,9 @@ def list_seats(
     slot_start: datetime | None = Query(default=None),
     slot_end: datetime | None = Query(default=None),
     db: Session = Depends(get_db),
-    _: User = Depends(get_current_user),
+    user: User = Depends(get_current_user),
 ):
-    return {"items": list_seats_with_status(db, slot_start=slot_start, slot_end=slot_end)}
+    return {"items": list_seats_with_status(db, slot_start=slot_start, slot_end=slot_end, current_user=user)}
 
 
 @router.post("/availability")

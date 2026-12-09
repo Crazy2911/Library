@@ -106,6 +106,9 @@ export interface Seat {
   desk_qr_token: string
   is_active: boolean
   current_status: 'available' | 'reserved' | 'occupied' | 'maintenance'
+  is_mine?: boolean
+  my_booking_id?: number | null
+  booked_by?: string | null
 }
 
 export interface SeatBooking {
@@ -140,6 +143,7 @@ export interface PrintJob {
     run_ocr?: boolean
     enhance_contrast?: boolean
     auto_crop?: boolean
+    auto_cropped?: boolean
   }
   sheets: number
   unit_price: number

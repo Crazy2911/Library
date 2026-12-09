@@ -49,11 +49,27 @@ export function formatDateIST(iso: string | Date): string {
   })
 }
 
+export function parseUtcDate(iso: string | Date): Date {
+  if (iso instanceof Date) return iso
+  // SQLite returns naive UTC ISO strings without trailing 'Z'; treat timezone-less timestamps as UTC
+  const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(iso)
+  return new Date(hasTz ? iso : `${iso}Z`)
+}
+
 export function formatDateTimeIST(iso: string | Date): string {
-  const d = typeof iso === 'string' ? new Date(iso) : iso
+  const d = parseUtcDate(iso)
   return d.toLocaleString('en-IN', {
     day: '2-digit',
     month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone: 'Asia/Kolkata',
+  })
+}
+
+export function formatTimeIST(iso: string | Date): string {
+  const d = parseUtcDate(iso)
+  return d.toLocaleTimeString('en-IN', {
     hour: '2-digit',
     minute: '2-digit',
     timeZone: 'Asia/Kolkata',
