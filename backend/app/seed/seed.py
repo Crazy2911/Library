@@ -76,19 +76,28 @@ def _build_rich_description(title: str, author: str, subject: str, publisher: st
 SEED_DIR = Path(__file__).resolve().parent
 BX_SAMPLE_CSV = SEED_DIR / "bx_books_sample.csv"
 
+DEMO_SEED_VERSION = 2
+
 DEMO_USERS = [
     # Admin
     ("ADMIN01", "Dr. S. Venkateswara Rao", "admin@pvpsit.ac.in", "admin", "LIBRARY", "admin123"),
-    # Faculty (every department has dedicated teachers for department-scoped doubt messaging!)
-    ("FAC001", "Dr. K. Madhuri", "madhuri.aiml@pvpsit.ac.in", "faculty", "AI & ML", "faculty123"),
-    ("FAC002", "Prof. R. Ravi Kumar", "ravikumar.aiml@pvpsit.ac.in", "faculty", "AI & ML", "faculty123"),
-    ("FAC003", "Dr. A. Madhavi", "madhavi.cse@pvpsit.ac.in", "faculty", "CSE", "faculty123"),
-    ("FAC004", "Prof. K. Rajesh Kumar", "rajesh.ece@pvpsit.ac.in", "faculty", "ECE", "faculty123"),
-    ("FAC005", "Dr. P. Lakshmi Narayana", "lakshmi.mech@pvpsit.ac.in", "faculty", "MECH", "faculty123"),
-    ("FAC006", "Dr. M. Sailaja", "sailaja.it@pvpsit.ac.in", "faculty", "IT", "faculty123"),
-    ("FAC007", "Prof. V. Srinivasa Rao", "srinivas.eee@pvpsit.ac.in", "faculty", "EEE", "faculty123"),
-    ("FAC008", "Dr. B. Naveen Kumar", "naveen.civil@pvpsit.ac.in", "faculty", "CIVIL", "faculty123"),
-    ("FAC009", "Dr. P. Adi Lakshmi", "adilakshmi.mba@pvpsit.ac.in", "faculty", "MBA", "faculty123"),
+    # Faculty (multiple teachers per department; Demo Faculty FAC001 Dr. A. Madhavi is in AI & ML to match Demo Student Vasantha!)
+    ("FAC001", "Dr. A. Madhavi", "madhavi.aiml@pvpsit.ac.in", "faculty", "AI & ML", "faculty123"),
+    ("FAC002", "Dr. K. Madhuri", "madhuri.aiml@pvpsit.ac.in", "faculty", "AI & ML", "faculty123"),
+    ("FAC003", "Prof. R. Ravi Kumar", "ravikumar.aiml@pvpsit.ac.in", "faculty", "AI & ML", "faculty123"),
+    ("FAC004", "Dr. S. Phani Praveen", "phani.cse@pvpsit.ac.in", "faculty", "CSE", "faculty123"),
+    ("FAC005", "Prof. G. Lakshmi", "lakshmi.cse@pvpsit.ac.in", "faculty", "CSE", "faculty123"),
+    ("FAC006", "Prof. K. Rajesh Kumar", "rajesh.ece@pvpsit.ac.in", "faculty", "ECE", "faculty123"),
+    ("FAC007", "Dr. C. Subba Rao", "subbarao.ece@pvpsit.ac.in", "faculty", "ECE", "faculty123"),
+    ("FAC008", "Dr. M. Sailaja", "sailaja.it@pvpsit.ac.in", "faculty", "IT", "faculty123"),
+    ("FAC009", "Prof. N. Haritha", "haritha.it@pvpsit.ac.in", "faculty", "IT", "faculty123"),
+    ("FAC010", "Prof. V. Srinivasa Rao", "srinivas.eee@pvpsit.ac.in", "faculty", "EEE", "faculty123"),
+    ("FAC011", "Dr. M. Venu Gopala Rao", "venugopal.eee@pvpsit.ac.in", "faculty", "EEE", "faculty123"),
+    ("FAC012", "Dr. P. Lakshmi Narayana", "lakshmi.mech@pvpsit.ac.in", "faculty", "MECH", "faculty123"),
+    ("FAC013", "Prof. K. Ravi Prakash", "raviprakash.mech@pvpsit.ac.in", "faculty", "MECH", "faculty123"),
+    ("FAC014", "Dr. B. Naveen Kumar", "naveen.civil@pvpsit.ac.in", "faculty", "CIVIL", "faculty123"),
+    ("FAC015", "Prof. T. Anusha", "anusha.civil@pvpsit.ac.in", "faculty", "CIVIL", "faculty123"),
+    ("FAC016", "Dr. P. Adi Lakshmi", "adilakshmi.mba@pvpsit.ac.in", "faculty", "MBA", "faculty123"),
     # Students (25 across departments — default demo student: Vasantha · 24501A4204 · AI & ML)
     ("24501A4204", "Vasantha", "24501a4204@pvpsit.ac.in", "student", "AI & ML", "student123"),
     ("22501A0502", "Ananya Reddy", "22501a0502@pvpsit.ac.in", "student", "CSE", "student123"),
@@ -522,18 +531,23 @@ def _seed_activity(
     )
 
     # 9. Seeded Department-Scoped Faculty <-> Student Doubt Threads (AI & ML + CSE + ECE)
-    fac_by_dept = {f.department: f for f in faculty}
-    aiml_fac = fac_by_dept.get("AI & ML", faculty[0])
-    cse_fac = fac_by_dept.get("CSE", faculty[0])
-    ece_fac = fac_by_dept.get("ECE", faculty[0])
+    fac_by_dept: dict[str, list[User]] = {}
+    for f in faculty:
+        fac_by_dept.setdefault(f.department, []).append(f)
+    aiml_fac_1 = fac_by_dept["AI & ML"][0]  # FAC001 Dr. A. Madhavi (Demo Faculty!)
+    aiml_fac_2 = fac_by_dept["AI & ML"][1]  # FAC002 Dr. K. Madhuri
+    cse_fac = fac_by_dept["CSE"][0]
+    ece_fac = fac_by_dept["ECE"][0]
 
     doubt_seed = [
-        (aiml_fac.department, students[0].id, aiml_fac.id, students[0].id, "Good evening Ma'am! Which textbook in Rack 3 is best for Backpropagation & Transformer architecture for our AI & ML mid-exam?", 9),
-        (aiml_fac.department, students[0].id, aiml_fac.id, aiml_fac.id, "Hi Vasantha! Pick 'Deep Learning' by Ian Goodfellow (Rack 3 → Col 4) for Backpropagation math, and 'Hands-On Machine Learning' by Aurélien Géron for practical Keras/TensorFlow code. Also check the 'Attention Is All You Need' paper in Research Papers!", 7),
-        (aiml_fac.department, students[0].id, aiml_fac.id, students[0].id, "Thank you Ma'am! I'll reserve a Quiet Zone seat and read Chapter 6 today.", 4),
-        (cse_fac.department, students[1].id, cse_fac.id, students[1].id, "Ma'am, could you recommend a good reference for Deadlocks & Virtual Memory in OS?", 14),
+        (aiml_fac_1.department, students[0].id, aiml_fac_1.id, students[0].id, "Good evening Ma'am! Which textbook in Rack 3 is best for Backpropagation & Transformer architecture for our AI & ML mid-exam?", 9),
+        (aiml_fac_1.department, students[0].id, aiml_fac_1.id, aiml_fac_1.id, "Hi Vasantha! Pick 'Deep Learning' by Ian Goodfellow (Rack 3 → Col 4) for Backpropagation math, and 'Hands-On Machine Learning' by Aurélien Géron for practical Keras/TensorFlow code. Also check the 'Attention Is All You Need' paper in Research Papers!", 7),
+        (aiml_fac_1.department, students[0].id, aiml_fac_1.id, students[0].id, "Thank you Dr. Madhavi Ma'am! I'll reserve a Quiet Zone seat and read Chapter 6 today.", 4),
+        (aiml_fac_2.department, students[0].id, aiml_fac_2.id, students[0].id, "Ma'am, is 'Pattern Recognition and Machine Learning' by Bishop recommended for Bayesian Networks?", 15),
+        (aiml_fac_2.department, students[0].id, aiml_fac_2.id, aiml_fac_2.id, "Yes Vasantha! Chapter 8 in Bishop (Rack 3 → Col 3) explains Graphical Models & Bayesian Networks clearly.", 12),
+        (aiml_fac_1.department, students[9].id, aiml_fac_1.id, students[9].id, "Ma'am, is 'Speech and Language Processing' by Jurafsky available for our NLP lab?", 5),
+        (cse_fac.department, students[1].id, cse_fac.id, students[1].id, "Sir, could you recommend a good reference for Deadlocks & Virtual Memory in OS?", 14),
         (cse_fac.department, students[1].id, cse_fac.id, cse_fac.id, "Hi Ananya! 'Operating System Concepts' by Silberschatz (Rack 2 → Col 4) Chapters 7–9 cover Deadlocks and Paging with solved examples.", 11),
-        (aiml_fac.department, students[9].id, aiml_fac.id, students[9].id, "Ma'am, is 'Speech and Language Processing' by Jurafsky available for our NLP lab?", 5),
         (ece_fac.department, students[12].id, ece_fac.id, students[12].id, "Sir, which rack has Sedra & Smith Microelectronic Circuits and CMOS VLSI Design?", 18),
         (ece_fac.department, students[12].id, ece_fac.id, ece_fac.id, "Check Rack 6 → Col 2 for Sedra & Smith and Rack 6 → Col 5 for Weste & Harris CMOS VLSI Design.", 16),
     ]
@@ -586,8 +600,11 @@ def _seed_activity(
         )
     )
 
-    # 11. Seeded Library Holidays & Special Timings Calendar
+    # 11. Seeded Library Holidays & Special Timings Calendar (Past + Upcoming)
     holiday_seed = [
+        (today - timedelta(days=25), "Diwali Festival Holiday", "holiday", "Closed", "PVPSIT Central Library was closed for Deepavali celebrations."),
+        (today - timedelta(days=12), "Mid-Semester Exam Extended Hours", "exam_extended", "08:00 – 21:30 IST", "Extended evening study hours during Mid-II exams."),
+        (today - timedelta(days=5), "Digital Kiosk Upgrade (Half Day)", "half_day", "09:00 – 13:00 IST", "Afternoon closed for QR Kiosk & EasyPrint printer calibration."),
         (today + timedelta(days=3), "Semester Exam Extended Study Hours", "exam_extended", "08:00 – 22:00 IST", "Reading hall & Quiet Zone open 2 extra hours for exams."),
         (today + timedelta(days=8), "Library Annual Stock Audit (Half Day)", "half_day", "09:00 – 13:00 IST", "Issue/return counter closes at 1:00 PM."),
         (today + timedelta(days=15), "Christmas Holiday", "holiday", "Closed", "PVPSIT Central Library closed for Christmas."),
@@ -659,7 +676,7 @@ def seed_database(reset: bool = False) -> None:
             db.expunge_all()
 
         rng = random.Random(42)
-        merged_settings = {**DEFAULT_SETTINGS, **preserved_settings}
+        merged_settings = {**DEFAULT_SETTINGS, **preserved_settings, "demo_seed_version": DEMO_SEED_VERSION}
         for k, v in merged_settings.items():
             db.add(AppSetting(key=k, value=v))
         db.flush()

@@ -134,7 +134,7 @@ export function NoticesHolidaysPage() {
               <CalendarDays className="h-4 w-4 text-amber-600" /> Holidays & Special Timings
             </h2>
             <span className="text-[11px] font-semibold text-[#786B53]">
-              {(holData?.upcoming || []).length} upcoming
+              {(holData?.upcoming || []).length} upcoming · {(holData?.holidays || []).filter((h: any) => h.is_past).length} past
             </span>
           </div>
 
@@ -221,6 +221,11 @@ export function NoticesHolidaysPage() {
                     >
                       {h.custom_hours}
                     </span>
+                    {h.is_past && (
+                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase text-slate-500">
+                        Past
+                      </span>
+                    )}
                   </div>
                   <p className="font-bold text-[#1F1A11]">{h.title}</p>
                   {h.note && <p className="text-[11px] text-[#786B53]">{h.note}</p>}

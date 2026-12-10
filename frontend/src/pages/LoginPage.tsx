@@ -27,9 +27,9 @@ const FALLBACK_DEMO_ACCOUNTS: DemoAccount[] = [
   },
   {
     role: 'faculty',
-    name: 'Dr. K. Madhuri',
+    name: 'Dr. A. Madhavi',
     roll_no: 'FAC001',
-    email: 'madhuri.aiml@pvpsit.ac.in',
+    email: 'madhavi.aiml@pvpsit.ac.in',
     department: 'AI & ML',
     password: 'faculty123',
   },

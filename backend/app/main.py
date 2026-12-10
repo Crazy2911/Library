@@ -49,28 +49,29 @@ async def lifespan(app: FastAPI):
         if "language" not in book_cols:
             conn.execute(text("ALTER TABLE books ADD COLUMN language VARCHAR(30) NOT NULL DEFAULT 'English'"))
 
-    # Auto-seed once on brand-new empty deployments (Render/Railway/Docker first boot)
+    # Auto-seed once on brand-new empty deployments OR one-time upgrade of legacy pre-v2 Render demo DB
     if cfg.AUTO_SEED:
+        from app.models import AppSetting
+        from app.seed.seed import DEMO_SEED_VERSION, seed_database
+
         db = SessionLocal()
         try:
-            if db.query(User).count() == 0:
+            user_count = db.query(User).count()
+            ver_row = db.get(AppSetting, "demo_seed_version")
+            cur_ver = int(ver_row.value) if (ver_row and isinstance(ver_row.value, (int, float, str)) and str(ver_row.value).isdigit()) else 0
+            if user_count == 0:
                 logger.info("Empty database detected — running initial seed...")
-                from app.seed.seed import seed_database
                 db.close()
                 seed_database(reset=False)
-            else:
-                # Smoothly migrate legacy default demo student (Aarav Sharma) -> Vasantha (24501A4204, AI & ML)
-                legacy = (
-                    db.query(User)
-                    .filter(User.roll_no == "22501A0501", User.name == "Aarav Sharma")
-                    .first()
+            elif cfg.DEMO_MODE and cur_ver < DEMO_SEED_VERSION:
+                logger.info(
+                    "Upgrading legacy demo database (v%s -> v%s) with Telugu books, AI&ML faculty, doubts, holidays, announcements & fines...",
+                    cur_ver,
+                    DEMO_SEED_VERSION,
                 )
-                if legacy and not db.query(User).filter(User.roll_no == "24501A4204").first():
-                    legacy.roll_no = "24501A4204"
-                    legacy.name = "Vasantha"
-                    legacy.email = "24501a4204@pvpsit.ac.in"
-                    legacy.department = "AI & ML"
-                    db.commit()
+                db.rollback()
+                db.close()
+                seed_database(reset=True)
         finally:
             db.close()
 
