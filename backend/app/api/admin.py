@@ -5,12 +5,13 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
+from starlette.concurrency import run_in_threadpool
 
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.deps import require_admin
 from app.core.security import hash_password
-from app.models import Book, EmailLog, StoredFile, User
+from app.models import AuditLog, Book, EmailLog, Notification, StoredFile, User
 from app.schemas.schemas import SettingsUpdate, UserCreate
 from app.services.catalog_service import create_book_with_copies, suggest_rack_and_column
 from app.services.email_service import send_email_logged
@@ -189,30 +190,101 @@ def list_users(q: str = Query(default=""), role: str = Query(default="all"), db:
 
 
 @router.post("/users")
-def create_user(payload: UserCreate, db: Session = Depends(get_db), _: User = Depends(require_admin)):
+def create_user(payload: UserCreate, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    roll_clean = payload.roll_no.strip().upper()
+    if not roll_clean:
+        raise HTTPException(status_code=400, detail="Roll number / ID is required")
+    # Default password is the member's lowercase roll number (e.g. 23501a4228) — never exposed back to admin
+    raw_password = (payload.password or "").strip() or roll_clean.lower()
     u = User(
-        roll_no=payload.roll_no.strip().upper(),
+        roll_no=roll_clean,
         name=payload.name.strip(),
-        email=payload.email.lower(),
+        email=payload.email.strip().lower(),
         role=payload.role if payload.role in ("student", "faculty", "admin") else "student",
-        department=payload.department.strip().upper(),
-        phone=payload.phone,
-        password_hash=hash_password(payload.password),
+        department=(payload.department or "AI & ML").strip(),
+        phone=(payload.phone or "").strip() or None,
+        password_hash=hash_password(raw_password),
+        is_active=True,
     )
     db.add(u)
     try:
+        db.flush()
+        db.add(
+            Notification(
+                user_id=u.id,
+                title="Welcome to PVPSIT Smart Library Hub",
+                body="Your login account has been created by the Library Admin. You can change your default password anytime from your Profile menu.",
+                link="/",
+            )
+        )
+        db.add(
+            AuditLog(
+                actor_id=admin.id,
+                action="admin_create_user",
+                entity="user",
+                entity_id=str(u.id),
+                data={"roll_no": u.roll_no, "role": u.role, "department": u.department},
+            )
+        )
         db.commit()
     except IntegrityError:
         db.rollback()
         raise HTTPException(status_code=409, detail="Roll number or email already exists")
     db.refresh(u)
-    return {"id": u.id, "roll_no": u.roll_no, "name": u.name, "email": u.email, "role": u.role, "department": u.department}
+    return {
+        "id": u.id,
+        "roll_no": u.roll_no,
+        "name": u.name,
+        "email": u.email,
+        "role": u.role,
+        "department": u.department,
+        "login_created": True,
+    }
+
+
+@router.post("/users/{user_id}/reset-password")
+def admin_reset_user_password(
+    user_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Reset a member's password back to their default roll number (lowercase) without exposing any password to Admin."""
+    target = db.get(User, user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="Member not found")
+
+    default_pwd = target.roll_no.strip().lower()
+    target.password_hash = hash_password(default_pwd)
+    db.add(
+        Notification(
+            user_id=target.id,
+            title="Account Password Reset",
+            body="Your library password was reset to your default roll number (lowercase) by the Library Admin. Please update it in your Profile menu after signing in.",
+            link="/",
+        )
+    )
+    db.add(
+        AuditLog(
+            actor_id=admin.id,
+            action="admin_reset_password",
+            entity="user",
+            entity_id=str(target.id),
+            data={"roll_no": target.roll_no},
+        )
+    )
+    db.commit()
+    return {
+        "ok": True,
+        "user_id": target.id,
+        "roll_no": target.roll_no,
+        "message": f"Password for {target.name} ({target.roll_no}) has been reset to their default roll number.",
+    }
 
 
 @router.post("/users/import-csv")
 async def import_users_csv(file: UploadFile = File(...), db: Session = Depends(get_db), _: User = Depends(require_admin)):
     """Fast bulk import students/faculty from CSV or Excel (.xlsx).
-    Columns: roll_no, name, email, department, role, password (flexible headers supported).
+    Columns: roll_no, name, email, department, role (optional password defaults to lowercase roll_no).
     """
     raw = await file.read()
     try:
@@ -225,9 +297,8 @@ async def import_users_csv(file: UploadFile = File(...), db: Session = Depends(g
 
     existing_rolls = {r[0].upper() for r in db.query(User.roll_no).all()}
     existing_emails = {e[0].lower() for e in db.query(User.email).all()}
-    pwd_cache: dict[str, str] = {}
 
-    created = 0
+    staged: list[tuple[str, str, str, str, str, str | None, str]] = []
     skipped = 0
     for row in rows:
         roll = (row.get("roll_no") or "").strip().upper()
@@ -243,9 +314,23 @@ async def import_users_csv(file: UploadFile = File(...), db: Session = Depends(g
         if role not in ("student", "faculty", "admin"):
             role = "student"
         dept = (row.get("department") or "CSE").strip()
-        pwd = (row.get("password") or "student123").strip() or "student123"
-        if pwd not in pwd_cache:
-            pwd_cache[pwd] = hash_password(pwd)
+        pwd = (row.get("password") or "").strip() or roll.lower()
+        phone = (row.get("phone") or "").strip() or None
+        staged.append((roll, name, email, role, dept, phone, pwd))
+        existing_rolls.add(roll)
+        existing_emails.add(email)
+
+    # Hash unique passwords off the asyncio event loop so large imports never time out
+    def _hash_unique(pwds: list[str]) -> dict[str, str]:
+        cache: dict[str, str] = {}
+        for p in pwds:
+            if p not in cache:
+                cache[p] = hash_password(p)
+        return cache
+
+    pwd_cache = await run_in_threadpool(_hash_unique, [item[6] for item in staged])
+
+    for roll, name, email, role, dept, phone, pwd in staged:
         db.add(
             User(
                 roll_no=roll,
@@ -253,20 +338,18 @@ async def import_users_csv(file: UploadFile = File(...), db: Session = Depends(g
                 email=email,
                 role=role,
                 department=dept,
-                phone=(row.get("phone") or "").strip() or None,
+                phone=phone,
                 password_hash=pwd_cache[pwd],
+                is_active=True,
             )
         )
-        existing_rolls.add(roll)
-        existing_emails.add(email)
-        created += 1
 
     try:
         db.commit()
     except IntegrityError:
         db.rollback()
         raise HTTPException(status_code=409, detail="Duplicate roll number or email encountered during import")
-    return {"created": created, "skipped": skipped, "total_rows": len(rows)}
+    return {"created": len(staged), "skipped": skipped, "total_rows": len(rows)}
 
 
 @router.get("/users/export")

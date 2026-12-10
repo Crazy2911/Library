@@ -9,7 +9,7 @@ from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.core.security import create_access_token, hash_password, verify_password
 from app.models import User
-from app.schemas.schemas import LoginRequest, RegisterRequest, UserOut
+from app.schemas.schemas import ChangePasswordRequest, LoginRequest, RegisterRequest, UserOut
 from app.services.settings_service import get_all_settings
 from app.services.storage_service import read_file_bytes, save_file
 
@@ -132,6 +132,22 @@ def logout(request: Request, response: Response):
 @router.get("/me", response_model=UserOut)
 def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return _serialize_user(db, user)
+
+
+@router.post("/me/change-password")
+def change_my_password(
+    payload: ChangePasswordRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Allow any logged-in Student, Faculty, or Admin to change their own password privately."""
+    if not verify_password(payload.current_password, user.password_hash):
+        raise HTTPException(status_code=400, detail="Current password is incorrect")
+    if payload.new_password.strip() == payload.current_password.strip():
+        raise HTTPException(status_code=400, detail="New password must be different from your current password")
+    user.password_hash = hash_password(payload.new_password.strip())
+    db.commit()
+    return {"ok": True, "message": "Password updated successfully!"}
 
 
 @router.post("/me/avatar")

@@ -921,3 +921,50 @@ def test_razorpay_signature_verification_and_webhook_autoclear():
     wh_sig = hmac.new(wh_secret.encode(), wh_payload, hashlib.sha256).hexdigest()
     wh_ok = client.post("/api/payments/razorpay/webhook", content=wh_payload, headers={"X-Razorpay-Signature": wh_sig})
     assert wh_ok.status_code == 200 and wh_ok.json()["already_verified"] is True
+
+
+def test_admin_add_user_roll_default_password_and_reset_flow():
+    db = TestingSessionLocal()
+    _make_user(db, "ADM_PWD", "admin", "LIB")
+    db.close()
+
+    client = TestClient(app)
+    adm_h = {"Authorization": f"Bearer {client.post('/api/auth/login', json={'identifier': 'ADM_PWD', 'password': 'pass123'}).json()['access_token']}"}
+
+    # 1. Admin adds Rahul WITHOUT providing a password -> default password = lowercase roll_no ("23501a4228")
+    created = client.post(
+        "/api/admin/users",
+        json={"roll_no": "23501A4228", "name": "Rahul", "email": "23501a4228@pvpsit.ac.in", "role": "student", "department": "AI & ML"},
+        headers=adm_h,
+    )
+    assert created.status_code == 200
+    cdata = created.json()
+    assert "password" not in cdata and "password_hash" not in cdata
+    rahul_id = cdata["id"]
+
+    # 2. Rahul logs in with email + lowercase roll number password
+    r_login = client.post("/api/auth/login", json={"identifier": "23501a4228@pvpsit.ac.in", "password": "23501a4228"})
+    assert r_login.status_code == 200
+    r_h = {"Authorization": f"Bearer {r_login.json()['access_token']}"}
+
+    # 3. Rahul privately changes his password
+    chg = client.post(
+        "/api/auth/me/change-password",
+        json={"current_password": "23501a4228", "new_password": "RahulSecret#99"},
+        headers=r_h,
+    )
+    assert chg.status_code == 200
+    assert client.post("/api/auth/login", json={"identifier": "23501a4228@pvpsit.ac.in", "password": "23501a4228"}).status_code == 401
+    assert client.post("/api/auth/login", json={"identifier": "23501A4228", "password": "RahulSecret#99"}).status_code == 200
+
+    # 4. Admin resets Rahul's password -> password never exposed -> Rahul can log in again with default roll_no!
+    rst = client.post(f"/api/admin/users/{rahul_id}/reset-password", headers=adm_h)
+    assert rst.status_code == 200
+    assert "23501a4228" not in rst.json()["message"]  # admin never sees raw password
+    assert client.post("/api/auth/login", json={"identifier": "23501a4228@pvpsit.ac.in", "password": "23501a4228"}).status_code == 200
+
+    # 5. CSV import with NO password column also sets lowercase roll number as default login password!
+    csv_bytes = b"roll_no,name,email,department,role\n23501A4229,Sneha,23501a4229@pvpsit.ac.in,AI & ML,student\n"
+    imp = client.post("/api/admin/users/import-csv", files={"file": ("new.csv", csv_bytes, "text/csv")}, headers=adm_h)
+    assert imp.status_code == 200 and imp.json()["created"] == 1
+    assert client.post("/api/auth/login", json={"identifier": "23501a4229@pvpsit.ac.in", "password": "23501a4229"}).status_code == 200

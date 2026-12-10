@@ -40,9 +40,14 @@ class UserCreate(BaseModel):
     name: str
     email: EmailStr
     role: str = "student"
-    department: str = "CSE"
+    department: str = "AI & ML"
     phone: str | None = None
-    password: str = "library123"
+    password: str | None = None
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=100)
+    new_password: str = Field(..., min_length=4, max_length=100)
 
 
 # ---- Books ----

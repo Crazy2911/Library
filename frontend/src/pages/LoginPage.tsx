@@ -239,6 +239,9 @@ export function LoginPage() {
               <button type="submit" disabled={submitting} className="btn-primary w-full py-3 text-sm">
                 {submitting ? 'Signing in…' : 'Sign In'} <ArrowRight className="h-4 w-4" />
               </button>
+              <p className="text-center text-[11px] text-[#786B53]">
+                Added by Library Admin? Sign in with your email/roll no. and your <strong>lowercase roll number</strong> as initial password.
+              </p>
             </form>
           ) : (
             <form onSubmit={doRegister} className="mt-4 space-y-3">
