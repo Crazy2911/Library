@@ -1,9 +1,23 @@
 import { useState } from 'react'
-import { Check, CheckCircle2, Mail, Play, QrCode, Search, X } from 'lucide-react'
+import { Check, CheckCircle2, IndianRupee, Mail, Play, QrCode, Search, X } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, formatDateIST, formatDateTimeIST } from '../../lib/api'
 import { QRScannerModal } from '../../components/QRScannerModal'
 import type { BookRequest, Loan } from '../../types'
+
+interface PendingFinePayment {
+  id: number
+  loan_id: number
+  book_title: string
+  accession_no: string
+  user_name: string
+  user_roll_no: string
+  user_department: string
+  amount: number
+  utr_ref: string
+  status: string
+  submitted_at: string
+}
 
 export function AdminCirculationPage() {
   const qc = useQueryClient()
@@ -17,6 +31,12 @@ export function AdminCirculationPage() {
     queryKey: ['admin-requests'],
     queryFn: () => api<{ items: BookRequest[] }>('/api/circulation/admin/requests?status=pending'),
     refetchInterval: 8000,
+  })
+
+  const { data: finePayData } = useQuery({
+    queryKey: ['admin-fine-payments'],
+    queryFn: () => api<{ items: PendingFinePayment[] }>('/api/circulation/admin/fine-payments?status=pending'),
+    refetchInterval: 6000,
   })
 
   const { data: loansData } = useQuery({
@@ -129,6 +149,26 @@ export function AdminCirculationPage() {
     },
   })
 
+  const verifyFineMut = useMutation({
+    mutationFn: ({ id, approve, note }: { id: number; approve: boolean; note?: string }) =>
+      api(`/api/circulation/admin/fine-payments/${id}/verify`, {
+        method: 'POST',
+        body: JSON.stringify({ approve, note }),
+      }),
+    onSuccess: (_res, vars) => {
+      setBanner({
+        ok: true,
+        text: vars.approve
+          ? 'UTR verified! Student fine is now cleared (₹0) and student notified.'
+          : 'UTR payment rejected and student notified to resubmit.',
+      })
+      qc.invalidateQueries({ queryKey: ['admin-fine-payments'] })
+      qc.invalidateQueries({ queryKey: ['admin-loans'] })
+      qc.invalidateQueries({ queryKey: ['my-loans'] })
+    },
+    onError: (e: any) => setBanner({ ok: false, text: e.message }),
+  })
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -178,6 +218,67 @@ export function AdminCirculationPage() {
         >
           <QrCode className="h-3.5 w-3.5" /> Scan to Issue
         </button>
+      </div>
+
+      {/* Pending Student Fine UPI UTR Verifications */}
+      <div className={`${(finePayData?.items.length || 0) > 0 ? 'card-warning' : 'card'} p-5`}>
+        <h2 className="mb-3 flex items-center gap-2 text-sm font-bold text-[#1F1A11]">
+          <IndianRupee className="h-4 w-4 text-amber-700" />
+          Pending Fine UPI / UTR Verifications ({finePayData?.items.length || 0})
+        </h2>
+        {(finePayData?.items.length || 0) === 0 ? (
+          <p className="py-3 text-center text-xs text-[#786B53]">No pending student fine UTR submissions right now.</p>
+        ) : (
+          <div className="divide-y divide-amber-200/70">
+            {finePayData!.items.map((p) => (
+              <div key={p.id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-extrabold text-[#1F1A11]">{p.user_name}</span>
+                    <span className="text-[#786B53]">
+                      ({p.user_roll_no} · {p.user_department})
+                    </span>
+                    <span className="rounded-full bg-rose-100 px-2.5 py-0.5 font-extrabold text-rose-800">
+                      ₹{p.amount}
+                    </span>
+                    <span className="rounded-full border border-amber-300 bg-white px-2.5 py-0.5 font-mono font-bold text-[#1F1A11]">
+                      UTR: {p.utr_ref}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[#5C513D]">
+                    {p.book_title} ({p.accession_no}) · Submitted {formatDateTimeIST(p.submitted_at)}
+                  </p>
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => verifyFineMut.mutate({ id: p.id, approve: true })}
+                    disabled={verifyFineMut.isPending}
+                    className="btn-approve"
+                    title="Verify UPI UTR receipt and clear student's fine to ₹0"
+                  >
+                    <Check className="h-3.5 w-3.5" /> Verify & Clear Fine
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      verifyFineMut.mutate({
+                        id: p.id,
+                        approve: false,
+                        note: 'UTR not found in bank statement',
+                      })
+                    }
+                    disabled={verifyFineMut.isPending}
+                    className="btn-danger"
+                    title="Reject invalid UTR and ask student to resubmit"
+                  >
+                    <X className="h-3.5 w-3.5" /> Reject
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Pending Book Requests Queue */}

@@ -1,4 +1,7 @@
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+import io
+import uuid
+from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile, status
+from PIL import Image
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -8,6 +11,7 @@ from app.core.security import create_access_token, hash_password, verify_passwor
 from app.models import User
 from app.schemas.schemas import LoginRequest, RegisterRequest, UserOut
 from app.services.settings_service import get_all_settings
+from app.services.storage_service import read_file_bytes, save_file
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -24,6 +28,7 @@ def _serialize_user(db: Session, user: User) -> UserOut:
         role=user.role,
         department=user.department,
         phone=user.phone,
+        has_avatar=bool(user.avatar_key),
         is_active=user.is_active,
         borrow_limit=int(limits.get(user.role, 3)),
         loan_days=int(days.get(user.role, 30)),
@@ -127,6 +132,61 @@ def logout(request: Request, response: Response):
 @router.get("/me", response_model=UserOut)
 def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return _serialize_user(db, user)
+
+
+@router.post("/me/avatar")
+async def upload_my_avatar(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Upload a private profile photo strictly visible ONLY to the logged-in user."""
+    raw = await file.read()
+    if not raw or len(raw) > 8 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Please upload an image under 8 MB")
+    try:
+        img = Image.open(io.BytesIO(raw))
+        img = img.convert("RGB")
+        # Center-crop square and resize cleanly to 320x320 JPEG
+        w, h = img.size
+        side = min(w, h)
+        left = (w - side) // 2
+        top = (h - side) // 2
+        img = img.crop((left, top, left + side, top + side)).resize((320, 320), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=86)
+        jpeg_bytes = buf.getvalue()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Unsupported or unreadable image file")
+
+    key = f"private_avatars/user_{user.id}_{uuid.uuid4().hex[:8]}.jpg"
+    save_file(db, key, jpeg_bytes, content_type="image/jpeg")
+    user.avatar_key = key
+    db.commit()
+    return {"has_avatar": True, "message": "Private profile photo updated (only visible to you)."}
+
+
+@router.get("/me/avatar")
+def get_my_avatar(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Strictly serves ONLY the authenticated user's own profile image."""
+    if not user.avatar_key:
+        raise HTTPException(status_code=404, detail="No profile photo set")
+    res = read_file_bytes(db, user.avatar_key)
+    if res is None:
+        raise HTTPException(status_code=404, detail="Profile photo not found")
+    data, content_type = res
+    return Response(
+        content=data,
+        media_type=content_type,
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+@router.delete("/me/avatar")
+def delete_my_avatar(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    user.avatar_key = None
+    db.commit()
+    return {"has_avatar": False}
 
 
 @router.get("/demo-accounts")

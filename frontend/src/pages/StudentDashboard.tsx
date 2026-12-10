@@ -6,12 +6,13 @@ import {
   ArrowUpRight,
   BookMarked,
   BookOpen,
-  Bot,
+  CalendarDays,
   Clock,
-  FileSearch,
+  MessageSquare,
   Printer,
   QrCode,
   Sparkles,
+  Trophy,
   Users,
 } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
@@ -55,17 +56,31 @@ export function StudentDashboard() {
     enabled: user?.role === 'faculty',
   })
 
+  const { data: holidayStatus } = useQuery({
+    queryKey: ['library-holidays'],
+    queryFn: () =>
+      api<{
+        is_open_now: boolean
+        status_tone: string
+        status_label: string
+        today_hours: string
+        regular_hours: string
+        next_holiday: { holiday_date: string; title: string; day_name: string } | null
+      }>('/api/community/holidays'),
+    refetchInterval: 60000,
+  })
+
   const activeLoans = (loansData?.items || []).filter((l) => l.status !== 'returned')
   const overdueLoans = activeLoans.filter((l) => l.status === 'overdue')
   const pendingReqs = (reqData?.items || []).filter((r) => r.status === 'pending')
 
   const quickActions = [
-    { to: '/catalogue', label: 'Search & 3D Map', desc: '500+ books with voice', icon: BookOpen, tint: 'bg-[#FEF08A] text-[#713F12]' },
+    { to: '/catalogue', label: 'Search & 3D Map', desc: 'English & తెలుగు books', icon: BookOpen, tint: 'bg-[#FEF08A] text-[#713F12]' },
     { to: '/seats', label: 'Reserve Seat', desc: 'Quiet & Group zones', icon: Armchair, tint: 'bg-emerald-100 text-emerald-800' },
     { to: '/easyprint', label: 'EasyPrint', desc: 'Crop, ₹2/sheet, PDF', icon: Printer, tint: 'bg-amber-100 text-amber-900' },
-    { to: '/attendance', label: 'QR Attendance', desc: attData?.is_inside ? 'Currently IN' : 'Scan at kiosk', icon: QrCode, tint: 'bg-orange-100 text-orange-800' },
-    { to: '/chatbot', label: 'AI Concierge', desc: 'Ask library assistant', icon: Bot, tint: 'bg-yellow-100 text-yellow-900' },
-    { to: '/papers', label: 'Research Papers', desc: 'OpenAlex scholarly search', icon: FileSearch, tint: 'bg-lime-100 text-lime-900' },
+    { to: '/doubts', label: 'Dept Doubts', desc: `${user?.department} Faculty Q&A`, icon: MessageSquare, tint: 'bg-sky-100 text-sky-800' },
+    { to: '/leaderboard', label: 'Top Performers', desc: 'Top 3 podium & Top 18', icon: Trophy, tint: 'bg-yellow-100 text-yellow-900' },
+    { to: '/notices', label: 'Holidays & Notices', desc: 'Timings & announcements', icon: CalendarDays, tint: 'bg-orange-100 text-orange-800' },
   ]
 
   return (
@@ -86,7 +101,15 @@ export function StudentDashboard() {
               )}
             </div>
             <h1 className="mt-3 font-serif text-3xl font-bold text-[#1F1A11] sm:text-4xl">
-              Good day, {user?.name.split(' ')[0]}
+              Good day, {(() => {
+                const parts = (user?.name || '').trim().split(/\s+/).filter(Boolean)
+                if (parts.length <= 1) return parts[0] || ''
+                const first = parts[0].replace(/\.$/, '').toLowerCase()
+                if (['dr', 'prof', 'mr', 'mrs', 'ms', 'smt', 'sri'].includes(first) || parts[0].length <= 2) {
+                  return parts.join(' ')
+                }
+                return parts[0]
+              })()}
             </h1>
             <p className="mt-1 text-xs font-medium text-[#5C4918] sm:text-sm">
               Borrow up to {user?.borrow_limit} books ({user?.loan_days}-day loan period) · Search any title by text or voice below.
@@ -108,6 +131,40 @@ export function StudentDashboard() {
           />
         </div>
       </div>
+
+      {/* Live Library Open / Holiday Status Strip */}
+      {holidayStatus && (
+        <Link
+          to="/notices"
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs transition hover:brightness-[0.98] ${
+            holidayStatus.status_tone === 'holiday'
+              ? 'border-rose-200 bg-rose-50 text-rose-900'
+              : holidayStatus.is_open_now
+                ? 'border-emerald-200 bg-emerald-50/80 text-emerald-900'
+                : 'border-amber-200 bg-[#FFFBEB] text-[#5C4918]'
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            <span
+              className={`h-2.5 w-2.5 rounded-full ${
+                holidayStatus.status_tone === 'holiday'
+                  ? 'bg-rose-500'
+                  : holidayStatus.is_open_now
+                    ? 'bg-emerald-500 animate-pulse'
+                    : 'bg-amber-500'
+              }`}
+            />
+            <span className="font-extrabold">{holidayStatus.status_label}</span>
+            <span className="font-medium opacity-85">· Regular: {holidayStatus.regular_hours}</span>
+          </div>
+          <span className="inline-flex items-center gap-1 font-bold underline-offset-2 hover:underline">
+            <CalendarDays className="h-3.5 w-3.5" />
+            {holidayStatus.next_holiday
+              ? `Next holiday: ${holidayStatus.next_holiday.title} (${holidayStatus.next_holiday.holiday_date})`
+              : 'View Holiday Calendar & Timings →'}
+          </span>
+        </Link>
+      )}
 
       {/* Airy Bento KPI Strip */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">

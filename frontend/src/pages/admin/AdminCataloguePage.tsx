@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
-import { AlertCircle, Barcode, CheckCircle2, MapPin, Plus, Printer, RotateCcw, Search, Sparkles, Upload } from 'lucide-react'
+import { AlertCircle, Barcode, CheckCircle2, FileSpreadsheet, MapPin, Plus, Printer, RotateCcw, Search, Sparkles, Upload } from 'lucide-react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, downloadPdfFile } from '../../lib/api'
+import { api, downloadFile, downloadPdfFile } from '../../lib/api'
 import { PVPSIT_RACKS } from '../../components/RackView3D'
 import { QRScannerModal } from '../../components/QRScannerModal'
 import type { Book } from '../../types'
@@ -21,6 +21,7 @@ const EMPTY_FORM = {
   title: '',
   author: '',
   subject: 'CSE',
+  language: 'English',
   publisher: '',
   year: '',
   cover_url: '',
@@ -187,6 +188,25 @@ export function AdminCataloguePage() {
     setForm((f) => ({ ...f, cover_url: res.cover_url }))
   }
 
+  const importBooksSpreadsheet = async (file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    try {
+      const res = await api<{ created: number; skipped: number }>('/api/admin/books/import-spreadsheet', {
+        method: 'POST',
+        body: fd,
+      })
+      setBanner({
+        ok: true,
+        text: `Catalogue import complete (${file.name}): ${res.created} book(s) added, ${res.skipped} skipped.`,
+      })
+      qc.invalidateQueries({ queryKey: ['admin-books'] })
+      qc.invalidateQueries({ queryKey: ['books'] })
+    } catch (e: any) {
+      setBanner({ ok: false, text: e.message || 'Book spreadsheet import failed' })
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div>
@@ -334,11 +354,19 @@ export function AdminCataloguePage() {
             <input value={form.publisher} onChange={(e) => setForm({ ...form, publisher: e.target.value })} placeholder="e.g. O'Reilly, Pearson" className="input text-xs" />
           </div>
           <div>
+            <label className="mb-1 block text-[11px] font-semibold text-slate-600">Language</label>
+            <select value={form.language} onChange={(e) => setForm({ ...form, language: e.target.value })} className="input text-xs">
+              <option value="English">English</option>
+              <option value="Telugu">తెలుగు (Telugu)</option>
+              <option value="Hindi">Hindi</option>
+            </select>
+          </div>
+          <div>
             <label className="mb-1 block text-[11px] font-semibold text-slate-600">Edition Year (optional)</label>
             <input type="number" min={1900} max={2035} value={form.year} onChange={(e) => setForm({ ...form, year: e.target.value })} placeholder="e.g. 2023" className="input text-xs" />
           </div>
-          <div className="sm:col-span-2">
-            <label className="mb-1 block text-[11px] font-semibold text-slate-600">Cover URL or Upload (auto-filled from ISBN)</label>
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-slate-600">Cover URL or Upload</label>
             <div className="flex gap-1.5">
               <input
                 value={form.cover_url}
@@ -346,7 +374,7 @@ export function AdminCataloguePage() {
                   setCoverPreviewErr(false)
                   setForm({ ...form, cover_url: e.target.value })
                 }}
-                placeholder="https://… (or leave blank for crisp SVG cover)"
+                placeholder="https://… (or leave blank)"
                 className="input text-xs"
               />
               <label className="btn-secondary cursor-pointer px-2.5 py-2" title="Upload cover image">
@@ -460,9 +488,32 @@ export function AdminCataloguePage() {
       <div className="card p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-sm font-bold text-slate-900">Catalogue Inventory ({data?.total ?? 0} titles)</h2>
-          <div className="relative w-72">
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search title, author, ISBN…" className="input py-2 pl-9 text-xs" />
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="btn-secondary cursor-pointer py-1.5 text-xs" title="Bulk import books from Excel (.xlsx) or CSV">
+              <Upload className="h-3.5 w-3.5 text-amber-700" /> Import Excel/CSV
+              <input
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0]
+                  if (f) importBooksSpreadsheet(f)
+                  e.target.value = ''
+                }}
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() => downloadFile('/api/admin/books/export?fmt=xlsx', 'PVPSIT_Library_Catalogue.xlsx')}
+              className="btn-secondary py-1.5 text-xs"
+              title="Export complete book catalogue to Excel (.xlsx)"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700" /> Export Excel
+            </button>
+            <div className="relative w-64">
+              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+              <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search title, author, ISBN…" className="input py-2 pl-9 text-xs" />
+            </div>
           </div>
         </div>
 

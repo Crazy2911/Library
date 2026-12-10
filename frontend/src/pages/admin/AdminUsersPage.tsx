@@ -1,7 +1,7 @@
 import { useState } from 'react'
-import { Plus, Search, Upload } from 'lucide-react'
+import { FileSpreadsheet, Plus, Search, Upload } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api } from '../../lib/api'
+import { api, downloadFile } from '../../lib/api'
 
 export function AdminUsersPage() {
   const qc = useQueryClient()
@@ -9,6 +9,7 @@ export function AdminUsersPage() {
   const [roleFilter, setRoleFilter] = useState('all')
   const [form, setForm] = useState({ roll_no: '', name: '', email: '', role: 'student', department: 'CSE', password: 'student123' })
   const [banner, setBanner] = useState<{ ok: boolean; text: string } | null>(null)
+  const [importing, setImporting] = useState(false)
 
   const { data } = useQuery({
     queryKey: ['admin-users', q, roleFilter],
@@ -26,15 +27,25 @@ export function AdminUsersPage() {
     onError: (e: any) => setBanner({ ok: false, text: e.message }),
   })
 
-  const importCsv = async (file: File) => {
+  const importSpreadsheet = async (file: File) => {
+    setImporting(true)
+    setBanner(null)
     const fd = new FormData()
     fd.append('file', file)
     try {
-      const res = await api<{ created: number; skipped: number }>('/api/admin/users/import-csv', { method: 'POST', body: fd })
-      setBanner({ ok: true, text: `CSV import complete: ${res.created} created, ${res.skipped} skipped.` })
+      const res = await api<{ created: number; skipped: number; total_rows?: number }>('/api/admin/users/import-csv', {
+        method: 'POST',
+        body: fd,
+      })
+      setBanner({
+        ok: true,
+        text: `Import complete (${file.name}): ${res.created} member(s) added, ${res.skipped} duplicate/invalid row(s) skipped.`,
+      })
       qc.invalidateQueries({ queryKey: ['admin-users'] })
     } catch (e: any) {
-      setBanner({ ok: false, text: e.message })
+      setBanner({ ok: false, text: e.message || 'Spreadsheet import failed' })
+    } finally {
+      setImporting(false)
     }
   }
 
@@ -42,16 +53,38 @@ export function AdminUsersPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="font-serif text-3xl font-bold text-[#1F1A11]">Members Directory & CSV Import</h1>
-          <p className="mt-0.5 text-xs text-[#786B53]">Manage Students, Faculty, and Library Admins · CSV columns: roll_no,name,email,department,role,password</p>
+          <h1 className="font-serif text-3xl font-bold text-[#1F1A11]">Members Directory & Spreadsheet Tools</h1>
+          <p className="mt-0.5 text-xs text-[#786B53]">
+            Import or export Students & Faculty in Excel (.xlsx) or CSV · Columns: roll_no, name, email, department, role, password
+          </p>
         </div>
-        <label
-          className="btn-secondary cursor-pointer text-xs"
-          title="Bulk import students or faculty from CSV"
-        >
-          <Upload className="h-4 w-4" /> Import CSV
-          <input type="file" accept=".csv" className="hidden" onChange={(e) => e.target.files?.[0] && importCsv(e.target.files[0])} />
-        </label>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => downloadFile('/api/admin/users/export?fmt=xlsx', 'PVPSIT_Library_Members.xlsx')}
+            className="btn-secondary text-xs"
+            title="Export all library members to Excel (.xlsx)"
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700" /> Export Excel
+          </button>
+          <label
+            className="btn-secondary cursor-pointer text-xs"
+            title="Bulk import students or faculty from Excel (.xlsx) or CSV"
+          >
+            <Upload className="h-4 w-4 text-amber-700" /> {importing ? 'Importing…' : 'Import Excel / CSV'}
+            <input
+              type="file"
+              accept=".csv,.xlsx,.xls"
+              disabled={importing}
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0]
+                if (f) importSpreadsheet(f)
+                e.target.value = ''
+              }}
+            />
+          </label>
+        </div>
       </div>
 
       {banner && (

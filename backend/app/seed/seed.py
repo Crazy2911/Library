@@ -17,11 +17,15 @@ from app.core.config import get_settings
 from app.core.database import Base, SessionLocal, engine
 from app.core.security import hash_password
 from app.models import (
+    Announcement,
     AttendanceSession,
     Book,
     BookCopy,
     BookRequest,
+    DepartmentMessage,
     EmailLog,
+    FinePayment,
+    LibraryHoliday,
     Loan,
     Notification,
     PrintJob,
@@ -51,6 +55,7 @@ _SUBJECT_OVERVIEW = {
     "Engineering Drawing": "Teaches orthographic projections, isometric views, sectioning, and CAD drafting standards with clear step-by-step plates.",
     "English & GRE": "Builds vocabulary, reading comprehension, analytical writing, and quantitative reasoning skills for placements and higher studies.",
     "Humanities": "Examines professional ethics, engineering economics, industrial relations, and sustainable socio-technical decision-making.",
+    "Telugu": "తెలుగు సాహిత్యం, వ్యాకరణం మరియు విద్యా విభాగంలో ప్రామాణిక గ్రంథం — Authentic Telugu literature, classics, grammar, and Telugu-medium reference collection at PVPSIT Central Library.",
 }
 
 
@@ -74,10 +79,16 @@ BX_SAMPLE_CSV = SEED_DIR / "bx_books_sample.csv"
 DEMO_USERS = [
     # Admin
     ("ADMIN01", "Dr. S. Venkateswara Rao", "admin@pvpsit.ac.in", "admin", "LIBRARY", "admin123"),
-    # Faculty
-    ("FAC001", "Dr. A. Madhavi", "madhavi.cse@pvpsit.ac.in", "faculty", "CSE", "faculty123"),
-    ("FAC002", "Prof. K. Rajesh Kumar", "rajesh.ece@pvpsit.ac.in", "faculty", "ECE", "faculty123"),
-    ("FAC003", "Dr. P. Lakshmi Narayana", "lakshmi.mech@pvpsit.ac.in", "faculty", "MECH", "faculty123"),
+    # Faculty (every department has dedicated teachers for department-scoped doubt messaging!)
+    ("FAC001", "Dr. K. Madhuri", "madhuri.aiml@pvpsit.ac.in", "faculty", "AI & ML", "faculty123"),
+    ("FAC002", "Prof. R. Ravi Kumar", "ravikumar.aiml@pvpsit.ac.in", "faculty", "AI & ML", "faculty123"),
+    ("FAC003", "Dr. A. Madhavi", "madhavi.cse@pvpsit.ac.in", "faculty", "CSE", "faculty123"),
+    ("FAC004", "Prof. K. Rajesh Kumar", "rajesh.ece@pvpsit.ac.in", "faculty", "ECE", "faculty123"),
+    ("FAC005", "Dr. P. Lakshmi Narayana", "lakshmi.mech@pvpsit.ac.in", "faculty", "MECH", "faculty123"),
+    ("FAC006", "Dr. M. Sailaja", "sailaja.it@pvpsit.ac.in", "faculty", "IT", "faculty123"),
+    ("FAC007", "Prof. V. Srinivasa Rao", "srinivas.eee@pvpsit.ac.in", "faculty", "EEE", "faculty123"),
+    ("FAC008", "Dr. B. Naveen Kumar", "naveen.civil@pvpsit.ac.in", "faculty", "CIVIL", "faculty123"),
+    ("FAC009", "Dr. P. Adi Lakshmi", "adilakshmi.mba@pvpsit.ac.in", "faculty", "MBA", "faculty123"),
     # Students (25 across departments — default demo student: Vasantha · 24501A4204 · AI & ML)
     ("24501A4204", "Vasantha", "24501a4204@pvpsit.ac.in", "student", "AI & ML", "student123"),
     ("22501A0502", "Ananya Reddy", "22501a0502@pvpsit.ac.in", "student", "CSE", "student123"),
@@ -151,6 +162,7 @@ def _seed_books(db: Session, rng: random.Random) -> list[Book]:
             title=item["title"],
             author=item["author"],
             subject=item["subject"],
+            language=item.get("language", "English"),
             publisher=item.get("publisher"),
             year=item.get("year"),
             description=_build_rich_description(
@@ -508,6 +520,115 @@ def _seed_activity(
             link="/catalogue",
         )
     )
+
+    # 9. Seeded Department-Scoped Faculty <-> Student Doubt Threads (AI & ML + CSE + ECE)
+    fac_by_dept = {f.department: f for f in faculty}
+    aiml_fac = fac_by_dept.get("AI & ML", faculty[0])
+    cse_fac = fac_by_dept.get("CSE", faculty[0])
+    ece_fac = fac_by_dept.get("ECE", faculty[0])
+
+    doubt_seed = [
+        (aiml_fac.department, students[0].id, aiml_fac.id, students[0].id, "Good evening Ma'am! Which textbook in Rack 3 is best for Backpropagation & Transformer architecture for our AI & ML mid-exam?", 9),
+        (aiml_fac.department, students[0].id, aiml_fac.id, aiml_fac.id, "Hi Vasantha! Pick 'Deep Learning' by Ian Goodfellow (Rack 3 → Col 4) for Backpropagation math, and 'Hands-On Machine Learning' by Aurélien Géron for practical Keras/TensorFlow code. Also check the 'Attention Is All You Need' paper in Research Papers!", 7),
+        (aiml_fac.department, students[0].id, aiml_fac.id, students[0].id, "Thank you Ma'am! I'll reserve a Quiet Zone seat and read Chapter 6 today.", 4),
+        (cse_fac.department, students[1].id, cse_fac.id, students[1].id, "Ma'am, could you recommend a good reference for Deadlocks & Virtual Memory in OS?", 14),
+        (cse_fac.department, students[1].id, cse_fac.id, cse_fac.id, "Hi Ananya! 'Operating System Concepts' by Silberschatz (Rack 2 → Col 4) Chapters 7–9 cover Deadlocks and Paging with solved examples.", 11),
+        (aiml_fac.department, students[9].id, aiml_fac.id, students[9].id, "Ma'am, is 'Speech and Language Processing' by Jurafsky available for our NLP lab?", 5),
+        (ece_fac.department, students[12].id, ece_fac.id, students[12].id, "Sir, which rack has Sedra & Smith Microelectronic Circuits and CMOS VLSI Design?", 18),
+        (ece_fac.department, students[12].id, ece_fac.id, ece_fac.id, "Check Rack 6 → Col 2 for Sedra & Smith and Rack 6 → Col 5 for Weste & Harris CMOS VLSI Design.", 16),
+    ]
+    for dept, sid, fid, sender_id, body, hrs_ago in doubt_seed:
+        db.add(
+            DepartmentMessage(
+                department=dept,
+                student_id=sid,
+                faculty_id=fid,
+                sender_id=sender_id,
+                body=body,
+                is_read=(hrs_ago > 6),
+                created_at=now - timedelta(hours=hrs_ago),
+            )
+        )
+
+    # 10. Seeded Admin Announcements (1 active popup shown once per user on login + 2 past history notices)
+    db.add(
+        Announcement(
+            title="End-Semester Extended Library Hours & UPI Fine Desk Live",
+            body=(
+                "Welcome to PVPSIT Central Library! During semester exam weeks, the Central Library stays open until 22:00 IST. "
+                "Students can now pay overdue fines directly via UPI QR in 'My Library', explore our new Telugu literature & study collection in Rack 4, "
+                "and check the Holidays & Timings calendar before visiting."
+            ),
+            category="exam",
+            is_active=True,
+            created_by=admin.id,
+            created_at=now - timedelta(hours=2),
+        )
+    )
+    db.add(
+        Announcement(
+            title="New Telugu Literature & Competitive Guide Section Added (Rack 4)",
+            body="12 classic Telugu titles (Maha Prasthanam, Veyi Padagalu, Kanyasulkam, Telugu Python & APPSC guides) are now shelved in Rack 4 and searchable in both Telugu script and English.",
+            category="general",
+            is_active=False,
+            created_by=admin.id,
+            created_at=now - timedelta(days=5),
+        )
+    )
+    db.add(
+        Announcement(
+            title="Stock Verification Half-Day Completed",
+            body="Annual stack verification across Racks 1–10 is complete. All 3D rack coordinates are verified and updated.",
+            category="event",
+            is_active=False,
+            created_by=admin.id,
+            created_at=now - timedelta(days=14),
+        )
+    )
+
+    # 11. Seeded Library Holidays & Special Timings Calendar
+    holiday_seed = [
+        (today + timedelta(days=3), "Semester Exam Extended Study Hours", "exam_extended", "08:00 – 22:00 IST", "Reading hall & Quiet Zone open 2 extra hours for exams."),
+        (today + timedelta(days=8), "Library Annual Stock Audit (Half Day)", "half_day", "09:00 – 13:00 IST", "Issue/return counter closes at 1:00 PM."),
+        (today + timedelta(days=15), "Christmas Holiday", "holiday", "Closed", "PVPSIT Central Library closed for Christmas."),
+        (date(today.year + 1, 1, 1) if today.month == 12 else date(today.year, 1, 1), "New Year's Day", "holiday", "Closed", "Public holiday — digital catalogue & EasyPrint remain online."),
+        (date(today.year + 1, 1, 14) if today.month == 12 else date(today.year, 1, 14), "Bhogi / Makara Sankranti", "holiday", "Closed", "Pongal festival holiday — library closed Jan 14–16."),
+        (date(today.year + 1, 1, 26) if today.month == 12 else date(today.year, 1, 26), "Republic Day", "holiday", "Closed", "National holiday."),
+    ]
+    seen_dates: set[date] = set()
+    for hdate, htitle, htype, hhours, hnote in holiday_seed:
+        if hdate in seen_dates:
+            continue
+        seen_dates.add(hdate)
+        db.add(
+            LibraryHoliday(
+                holiday_date=hdate,
+                title=htitle,
+                holiday_type=htype,
+                custom_hours=hhours,
+                note=hnote,
+                created_by=admin.id,
+            )
+        )
+
+    # 12. Sample Pending Fine Payment UTR on Ananya's overdue loan (so Admin sees Verification Queue immediately,
+    #     while Vasantha's ₹4 overdue loan stays unpaid and ready for live UPI QR fine payment!)
+    ananya_overdue = (
+        db.query(Loan)
+        .filter(Loan.user_id == students[1].id, Loan.returned_at.is_(None), Loan.due_date < today)
+        .first()
+    )
+    if ananya_overdue:
+        db.add(
+            FinePayment(
+                loan_id=ananya_overdue.id,
+                user_id=students[1].id,
+                amount=max(2, (today - ananya_overdue.due_date).days),
+                utr_ref="UTR429810445511",
+                status="pending",
+                submitted_at=now - timedelta(hours=1),
+            )
+        )
 
 
 def seed_database(reset: bool = False) -> None:

@@ -2,7 +2,7 @@ import csv
 import io
 import uuid
 from pathlib import Path
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -12,7 +12,10 @@ from app.core.deps import require_admin
 from app.core.security import hash_password
 from app.models import Book, EmailLog, StoredFile, User
 from app.schemas.schemas import SettingsUpdate, UserCreate
+from app.services.catalog_service import create_book_with_copies, suggest_rack_and_column
 from app.services.email_service import send_email_logged
+from app.services.export_service import build_table_csv, build_table_xlsx, parse_spreadsheet_rows
+from app.services.recommender_service import invalidate_recommender_cache
 from app.services.settings_service import get_all_settings, set_settings
 from app.services.storage_service import save_file
 
@@ -195,27 +198,41 @@ def create_user(payload: UserCreate, db: Session = Depends(get_db), _: User = De
 
 @router.post("/users/import-csv")
 async def import_users_csv(file: UploadFile = File(...), db: Session = Depends(get_db), _: User = Depends(require_admin)):
-    """Bulk import students/faculty from CSV (columns: roll_no,name,email,department,role,password)."""
-    text_data = (await file.read()).decode("utf-8-sig", errors="replace")
-    reader = csv.DictReader(io.StringIO(text_data))
+    """Fast bulk import students/faculty from CSV or Excel (.xlsx).
+    Columns: roll_no, name, email, department, role, password (flexible headers supported).
+    """
+    raw = await file.read()
+    try:
+        rows = parse_spreadsheet_rows(file.filename or "members.csv", raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    if not rows:
+        raise HTTPException(status_code=400, detail="No data rows found. Ensure headers include roll_no, name, email.")
+
+    existing_rolls = {r[0].upper() for r in db.query(User.roll_no).all()}
+    existing_emails = {e[0].lower() for e in db.query(User.email).all()}
+    pwd_cache: dict[str, str] = {}
+
     created = 0
     skipped = 0
-    for row in reader:
+    for row in rows:
         roll = (row.get("roll_no") or "").strip().upper()
         name = (row.get("name") or "").strip()
         email = (row.get("email") or "").strip().lower()
-        if not roll or not name or not email:
+        if not roll or not name or not email or "@" not in email:
             skipped += 1
             continue
-        exists = db.query(User).filter((User.roll_no == roll) | (User.email == email)).first()
-        if exists:
+        if roll in existing_rolls or email in existing_emails:
             skipped += 1
             continue
         role = (row.get("role") or "student").strip().lower()
         if role not in ("student", "faculty", "admin"):
             role = "student"
-        dept = (row.get("department") or "CSE").strip().upper()
-        pwd = (row.get("password") or "student123").strip()
+        dept = (row.get("department") or "CSE").strip()
+        pwd = (row.get("password") or "student123").strip() or "student123"
+        if pwd not in pwd_cache:
+            pwd_cache[pwd] = hash_password(pwd)
         db.add(
             User(
                 roll_no=roll,
@@ -223,9 +240,146 @@ async def import_users_csv(file: UploadFile = File(...), db: Session = Depends(g
                 email=email,
                 role=role,
                 department=dept,
-                password_hash=hash_password(pwd),
+                phone=(row.get("phone") or "").strip() or None,
+                password_hash=pwd_cache[pwd],
             )
         )
+        existing_rolls.add(roll)
+        existing_emails.add(email)
         created += 1
-    db.commit()
-    return {"created": created, "skipped": skipped}
+
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Duplicate roll number or email encountered during import")
+    return {"created": created, "skipped": skipped, "total_rows": len(rows)}
+
+
+@router.get("/users/export")
+def export_users(fmt: str = Query(default="xlsx"), db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    users = db.query(User).order_by(User.role.asc(), User.roll_no.asc()).all()
+    headers = ["roll_no", "name", "email", "department", "role", "phone", "is_active"]
+    rows = [[u.roll_no, u.name, u.email, u.department, u.role, u.phone or "", "Yes" if u.is_active else "No"] for u in users]
+    if fmt.lower() == "csv":
+        return Response(
+            content=build_table_csv(headers, rows),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="PVPSIT_Library_Members.csv"'},
+        )
+    return Response(
+        content=build_table_xlsx("Members", headers, rows),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="PVPSIT_Library_Members.xlsx"'},
+    )
+
+
+@router.get("/users/template")
+def users_import_template(fmt: str = Query(default="xlsx"), _: User = Depends(require_admin)):
+    headers = ["roll_no", "name", "email", "department", "role", "password"]
+    sample_rows = [
+        ["24501A4211", "Sravani Devi", "24501a4211@pvpsit.ac.in", "AI & ML", "student", "student123"],
+        ["FAC099", "Dr. K. Srinivas", "srinivas.aiml@pvpsit.ac.in", "AI & ML", "faculty", "faculty123"],
+    ]
+    if fmt.lower() == "csv":
+        return Response(
+            content=build_table_csv(headers, sample_rows),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="Members_Import_Template.csv"'},
+        )
+    return Response(
+        content=build_table_xlsx("Members Template", headers, sample_rows),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="Members_Import_Template.xlsx"'},
+    )
+
+
+@router.post("/books/import-spreadsheet")
+async def import_books_spreadsheet(file: UploadFile = File(...), db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    """Bulk import books from CSV or Excel (.xlsx)."""
+    raw = await file.read()
+    try:
+        rows = parse_spreadsheet_rows(file.filename or "books.xlsx", raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    created = 0
+    skipped = 0
+    for row in rows:
+        title = (row.get("title") or "").strip()
+        author = (row.get("author") or "").strip()
+        if not title or not author:
+            skipped += 1
+            continue
+        subject = (row.get("subject") or "").strip()
+        lang = (row.get("language") or "English").strip() or "English"
+        sug_r, sug_c, sug_s = suggest_rack_and_column(title, subject, row.get("description") or "")
+        try:
+            rack_no = max(1, min(10, int(row["rack_no"]))) if row.get("rack_no") else sug_r
+        except ValueError:
+            rack_no = sug_r
+        try:
+            col_no = max(1, min(5, int(row["column_no"]))) if row.get("column_no") else sug_c
+        except ValueError:
+            col_no = sug_c
+        try:
+            copies = max(1, min(30, int(row["total_copies"]))) if row.get("total_copies") else 2
+        except ValueError:
+            copies = 2
+        try:
+            yr = int(row["year"]) if row.get("year") and str(row["year"]).isdigit() else None
+        except ValueError:
+            yr = None
+        create_book_with_copies(
+            db,
+            {
+                "isbn": (row.get("isbn") or "").strip() or None,
+                "title": title,
+                "author": author,
+                "subject": subject or sug_s,
+                "language": lang,
+                "publisher": (row.get("publisher") or "").strip() or None,
+                "year": yr,
+                "description": (row.get("description") or "").strip() or None,
+                "rack_no": rack_no,
+                "column_no": col_no,
+                "total_copies": copies,
+            },
+        )
+        created += 1
+    if created:
+        invalidate_recommender_cache()
+    return {"created": created, "skipped": skipped, "total_rows": len(rows)}
+
+
+@router.get("/books/export")
+def export_books(fmt: str = Query(default="xlsx"), db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    books = db.query(Book).options(selectinload(Book.copies)).order_by(Book.rack_no.asc(), Book.column_no.asc(), Book.id.asc()).all()
+    headers = ["isbn", "title", "author", "subject", "language", "publisher", "year", "rack_no", "column_no", "total_copies", "available_copies"]
+    rows = [
+        [
+            b.isbn or "",
+            b.title,
+            b.author,
+            b.subject,
+            b.language,
+            b.publisher or "",
+            b.year or "",
+            b.rack_no,
+            b.column_no,
+            len(b.copies),
+            sum(1 for c in b.copies if c.status == "available"),
+        ]
+        for b in books
+    ]
+    if fmt.lower() == "csv":
+        return Response(
+            content=build_table_csv(headers, rows),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="PVPSIT_Library_Catalogue.csv"'},
+        )
+    return Response(
+        content=build_table_xlsx("Catalogue", headers, rows),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="PVPSIT_Library_Catalogue.xlsx"'},
+    )

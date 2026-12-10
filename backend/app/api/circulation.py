@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.core.database import get_db
 from app.core.deps import get_current_user, require_admin
-from app.models import Book, BookCopy, BookRequest, Loan, User
+from app.models import Book, BookCopy, BookRequest, FinePayment, Loan, User
 from app.schemas.schemas import (
     DirectIssueRequest,
     FineSettleRequest,
@@ -15,12 +15,16 @@ from app.services.circulation_service import (
     approve_book_request,
     create_book_request,
     direct_issue_by_qr,
+    get_loan_fine_payment_info,
     reject_book_request,
     renew_loan,
     return_loan,
+    serialize_fine_payment,
     serialize_loan,
     serialize_request,
     settle_loan_fine,
+    submit_fine_payment,
+    verify_fine_payment,
 )
 from app.services.email_service import run_daily_due_reminder_job, send_due_reminder
 from app.services.settings_service import get_all_settings
@@ -83,9 +87,84 @@ def my_loans(db: Session = Depends(get_db), user: User = Depends(get_current_use
         .order_by(Loan.issued_at.desc())
         .all()
     )
-    items = [serialize_loan(l, fine_per_day=fine_rate) for l in rows]
+    loan_ids = [l.id for l in rows]
+    payments_by_loan: dict[int, dict] = {}
+    if loan_ids:
+        pays = (
+            db.query(FinePayment)
+            .options(selectinload(FinePayment.loan).selectinload(Loan.copy).selectinload(BookCopy.book), selectinload(FinePayment.user))
+            .filter(FinePayment.loan_id.in_(loan_ids))
+            .order_by(FinePayment.submitted_at.desc())
+            .all()
+        )
+        for p in pays:
+            if p.loan_id not in payments_by_loan:
+                payments_by_loan[p.loan_id] = serialize_fine_payment(p)
+
+    items = []
+    for l in rows:
+        item = serialize_loan(l, fine_per_day=fine_rate)
+        item["latest_fine_payment"] = payments_by_loan.get(l.id)
+        items.append(item)
     total_fine = sum(i["fine_outstanding"] for i in items)
     return {"items": items, "total_outstanding_fine": total_fine}
+
+
+@router.get("/loans/{loan_id}/fine-qr")
+def loan_fine_qr(loan_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    try:
+        return get_loan_fine_payment_info(db, loan_id, user)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/loans/{loan_id}/pay-fine")
+def pay_loan_fine(
+    loan_id: int,
+    payload: dict,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    utr_ref = str(payload.get("utr_ref") or "").strip()
+    try:
+        pay = submit_fine_payment(db, loan_id, user, utr_ref)
+    except ValueError as exc:
+        msg = str(exc)
+        code = 409 if "duplicate utr" in msg.lower() else 400
+        raise HTTPException(status_code=code, detail=msg)
+    return serialize_fine_payment(pay)
+
+
+@router.get("/admin/fine-payments")
+def admin_fine_payments(
+    status: str = Query(default="all"),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+):
+    q = db.query(FinePayment).options(
+        selectinload(FinePayment.loan).selectinload(Loan.copy).selectinload(BookCopy.book),
+        selectinload(FinePayment.user),
+    )
+    if status != "all":
+        q = q.filter(FinePayment.status == status)
+    rows = q.order_by(FinePayment.submitted_at.desc()).limit(100).all()
+    return {"items": [serialize_fine_payment(p) for p in rows]}
+
+
+@router.post("/admin/fine-payments/{payment_id}/verify")
+def admin_verify_fine_payment(
+    payment_id: int,
+    payload: dict,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    approve = bool(payload.get("approve", True))
+    note = payload.get("note")
+    try:
+        pay = verify_fine_payment(db, payment_id, admin, approve=approve, note=note)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return serialize_fine_payment(pay)
 
 
 @router.post("/loans/{loan_id}/renew")

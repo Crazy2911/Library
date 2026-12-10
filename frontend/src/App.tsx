@@ -14,6 +14,9 @@ import { EasyPrintPage } from './pages/EasyPrintPage'
 import { ChatbotPage } from './pages/ChatbotPage'
 import { ResearchPapersPage } from './pages/ResearchPapersPage'
 import { KioskAttendancePage } from './pages/KioskAttendancePage'
+import { DepartmentDoubtsPage } from './pages/DepartmentDoubtsPage'
+import { LeaderboardPage } from './pages/LeaderboardPage'
+import { NoticesHolidaysPage } from './pages/NoticesHolidaysPage'
 import { AdminDashboard } from './pages/admin/AdminDashboard'
 import { AdminCataloguePage } from './pages/admin/AdminCataloguePage'
 import { AdminCirculationPage } from './pages/admin/AdminCirculationPage'
@@ -49,10 +52,20 @@ function LiveSyncBridge() {
         qc.invalidateQueries({ queryKey: ['my-requests'] })
         qc.invalidateQueries({ queryKey: ['admin-requests'] })
         qc.invalidateQueries({ queryKey: ['admin-loans'] })
+        qc.invalidateQueries({ queryKey: ['admin-fine-payments'] })
         qc.invalidateQueries({ queryKey: ['books'] })
         qc.invalidateQueries({ queryKey: ['book'] })
         qc.invalidateQueries({ queryKey: ['rack-heatmap'] })
         qc.invalidateQueries({ queryKey: ['admin-analytics'] })
+        qc.invalidateQueries({ queryKey: ['study-leaderboard'] })
+        qc.invalidateQueries({ queryKey: ['notifications'] })
+      } else if (topic === 'community') {
+        qc.invalidateQueries({ queryKey: ['doubt-contacts'] })
+        qc.invalidateQueries({ queryKey: ['doubt-thread'] })
+        qc.invalidateQueries({ queryKey: ['unseen-announcements'] })
+        qc.invalidateQueries({ queryKey: ['announcements-all'] })
+        qc.invalidateQueries({ queryKey: ['library-holidays'] })
+        qc.invalidateQueries({ queryKey: ['study-leaderboard'] })
         qc.invalidateQueries({ queryKey: ['notifications'] })
       } else if (topic === 'books') {
         qc.invalidateQueries({ queryKey: ['books'] })
@@ -162,6 +175,9 @@ export default function App() {
             <Route path="/easyprint" element={<Protected><Layout><EasyPrintPage /></Layout></Protected>} />
             <Route path="/chatbot" element={<Protected><Layout><ChatbotPage /></Layout></Protected>} />
             <Route path="/papers" element={<Protected><Layout><ResearchPapersPage /></Layout></Protected>} />
+            <Route path="/doubts" element={<Protected><Layout><DepartmentDoubtsPage /></Layout></Protected>} />
+            <Route path="/leaderboard" element={<Protected><Layout><LeaderboardPage /></Layout></Protected>} />
+            <Route path="/notices" element={<Protected><Layout><NoticesHolidaysPage /></Layout></Protected>} />
 
             {/* Admin Routes */}
             <Route path="/admin" element={<Protected adminOnly><Layout><AdminDashboard /></Layout></Protected>} />
@@ -170,6 +186,7 @@ export default function App() {
             <Route path="/admin/seats" element={<Protected adminOnly><Layout><AdminSeatsPage /></Layout></Protected>} />
             <Route path="/admin/print" element={<Protected adminOnly><Layout><AdminPrintPage /></Layout></Protected>} />
             <Route path="/admin/emails" element={<Protected adminOnly><Layout><AdminEmailsPage /></Layout></Protected>} />
+            <Route path="/admin/notices" element={<Protected adminOnly><Layout><NoticesHolidaysPage /></Layout></Protected>} />
             <Route path="/admin/users" element={<Protected adminOnly><Layout><AdminUsersPage /></Layout></Protected>} />
             <Route path="/admin/settings" element={<Protected adminOnly><Layout><AdminSettingsPage /></Layout></Protected>} />
 

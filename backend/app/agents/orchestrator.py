@@ -29,7 +29,7 @@ from app.services.seat_service import list_seats_with_status
 from app.services.settings_service import get_all_settings
 
 
-_TOKEN_RE = re.compile(r"[a-z0-9+#]+")
+_TOKEN_RE = re.compile(r"[a-z0-9+#\u0c00-\u0c7f]+")
 _RACK_META = {r["rack_no"]: r for r in PVPSIT_RACK_DIRECTORY}
 
 # Conversational filler words stripped before extracting book/topic keywords

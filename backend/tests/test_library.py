@@ -606,3 +606,223 @@ def test_isbn_validation_smart_rack_suggestion_and_duplicate_guard():
     assert info["existing_book"] is not None
     assert info["existing_book"]["id"] == existing.id
     db.close()
+
+
+def test_csv_and_xlsx_import_export_and_analytics_workbook():
+    import openpyxl
+
+    db = TestingSessionLocal()
+    _make_user(db, "ADM_EXP", "admin", "LIB")
+    db.close()
+
+    client = TestClient(app)
+    tok = client.post("/api/auth/login", json={"identifier": "ADM_EXP", "password": "pass123"}).json()["access_token"]
+    h = {"Authorization": f"Bearer {tok}"}
+
+    # 1. CSV member import (fast cached bcrypt + dedup)
+    csv_body = (
+        "roll_no,name,email,department,role,password\n"
+        "24501A4291,Sai Kiran,saikiran@pvpsit.ac.in,AI & ML,student,student123\n"
+        "24501A4291,Sai Kiran Dup,saikiran2@pvpsit.ac.in,AI & ML,student,student123\n"
+        "24501A4292,Priya Reddy,priya.r@pvpsit.ac.in,CSE,student,student123\n"
+    ).encode("utf-8")
+    r_csv = client.post(
+        "/api/admin/users/import-csv",
+        files={"file": ("students.csv", csv_body, "text/csv")},
+        headers=h,
+    )
+    assert r_csv.status_code == 200
+    assert r_csv.json()["created"] == 2
+    assert r_csv.json()["skipped"] == 1
+
+    # 2. Excel (.xlsx) member import + export + template
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["roll_no", "name", "email", "department", "role", "password"])
+    ws.append(["24501A4293", "Teja Varma", "teja@pvpsit.ac.in", "ECE", "student", "student123"])
+    xbuf = io.BytesIO()
+    wb.save(xbuf)
+    r_xlsx = client.post(
+        "/api/admin/users/import-csv",
+        files={"file": ("students.xlsx", xbuf.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        headers=h,
+    )
+    assert r_xlsx.status_code == 200 and r_xlsx.json()["created"] == 1
+
+    exp_users = client.get("/api/admin/users/export?fmt=xlsx", headers=h)
+    assert exp_users.status_code == 200
+    assert "spreadsheetml" in exp_users.headers["content-type"]
+
+    tpl = client.get("/api/admin/users/template?fmt=xlsx", headers=h)
+    assert tpl.status_code == 200
+
+    # 3. Books spreadsheet import & export
+    bwb = openpyxl.Workbook()
+    bws = bwb.active
+    bws.append(["title", "author", "subject", "language", "rack_no", "column_no", "total_copies"])
+    bws.append(["తెలుగు సాహిత్య చరిత్ర", "ఆరుద్ర", "Telugu Literature", "Telugu", 4, 2, 2])
+    bbuf = io.BytesIO()
+    bwb.save(bbuf)
+    r_bimp = client.post(
+        "/api/admin/books/import-spreadsheet",
+        files={"file": ("books.xlsx", bbuf.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        headers=h,
+    )
+    assert r_bimp.status_code == 200 and r_bimp.json()["created"] == 1
+
+    exp_books = client.get("/api/admin/books/export?fmt=xlsx", headers=h)
+    assert exp_books.status_code == 200
+
+    # 4. Multi-sheet Analytics Excel workbook export
+    exp_an = client.get("/api/analytics/admin/export?days=30&fmt=xlsx", headers=h)
+    assert exp_an.status_code == 200
+    wb_out = openpyxl.load_workbook(io.BytesIO(exp_an.content))
+    assert "Summary (30d)" in wb_out.sheetnames
+    assert "Borrow Trend" in wb_out.sheetnames
+    assert "Rack Heatmap" in wb_out.sheetnames
+
+
+def test_fine_upi_payment_duplicate_utr_and_admin_verification():
+    db = TestingSessionLocal()
+    admin = _make_user(db, "ADM_FIN", "admin", "LIB")
+    s1 = _make_user(db, "24501A4204", "student", "AI & ML")
+    s2 = _make_user(db, "24501A0509", "student", "CSE")
+    book = create_book_with_copies(
+        db,
+        {"title": "Deep Learning", "author": "Goodfellow", "subject": "AI & ML", "rack_no": 3, "column_no": 4, "total_copies": 2},
+    )
+    copies = db.query(BookCopy).filter(BookCopy.book_id == book.id).all()
+    now = datetime.now(timezone.utc)
+    loan1 = Loan(copy_id=copies[0].id, user_id=s1.id, issued_at=now - timedelta(days=36), due_date=date.today() - timedelta(days=6), issued_by=admin.id)
+    loan2 = Loan(copy_id=copies[1].id, user_id=s2.id, issued_at=now - timedelta(days=34), due_date=date.today() - timedelta(days=4), issued_by=admin.id)
+    db.add_all([loan1, loan2])
+    db.commit()
+    l1_id, l2_id = loan1.id, loan2.id
+    db.close()
+
+    client = TestClient(app)
+    s1_h = {"Authorization": f"Bearer {client.post('/api/auth/login', json={'identifier': '24501A4204', 'password': 'pass123'}).json()['access_token']}"}
+    s2_h = {"Authorization": f"Bearer {client.post('/api/auth/login', json={'identifier': '24501A0509', 'password': 'pass123'}).json()['access_token']}"}
+    adm_h = {"Authorization": f"Bearer {client.post('/api/auth/login', json={'identifier': 'ADM_FIN', 'password': 'pass123'}).json()['access_token']}"}
+
+    # 1. Student gets dynamic UPI QR for overdue fine
+    qr = client.get(f"/api/circulation/loans/{l1_id}/fine-qr", headers=s1_h)
+    assert qr.status_code == 200
+    assert qr.json()["fine_outstanding"] == 6
+    assert qr.json()["dynamic_upi_qr"].startswith("data:image/png;base64,")
+
+    # 2. Student submits UTR
+    pay1 = client.post(f"/api/circulation/loans/{l1_id}/pay-fine", json={"utr_ref": "UTR42040001"}, headers=s1_h)
+    assert pay1.status_code == 200
+    pay_id = pay1.json()["id"]
+    assert pay1.json()["status"] == "pending"
+
+    # 3. Another student tries reusing the EXACT same UTR -> HTTP 409 Duplicate UTR Error!
+    dup = client.post(f"/api/circulation/loans/{l2_id}/pay-fine", json={"utr_ref": "utr42040001"}, headers=s2_h)
+    assert dup.status_code == 409
+    assert "duplicate utr" in dup.json()["detail"].lower()
+
+    # 4. Admin lists pending fine payments & verifies UTR -> Student is unfined (₹0)!
+    pending = client.get("/api/circulation/admin/fine-payments?status=pending", headers=adm_h)
+    assert any(p["id"] == pay_id for p in pending.json()["items"])
+
+    ver = client.post(f"/api/circulation/admin/fine-payments/{pay_id}/verify", json={"approve": True}, headers=adm_h)
+    assert ver.status_code == 200 and ver.json()["status"] == "verified"
+
+    my_loans = client.get("/api/circulation/my/loans", headers=s1_h).json()
+    assert my_loans["total_outstanding_fine"] == 0
+
+
+def test_private_avatar_doubts_telugu_announcements_leaderboard_holidays():
+    db = TestingSessionLocal()
+    _make_user(db, "ADM_COM", "admin", "LIB")
+    s_aiml = _make_user(db, "24501A4204", "student", "AI & ML")
+    f_aiml = _make_user(db, "FAC_AIML", "faculty", "AI & ML")
+    f_cse = _make_user(db, "FAC_CSE", "faculty", "CSE")
+    create_book_with_copies(
+        db,
+        {
+            "title": "మహాప్రస్థానం (Maha Prasthanam)",
+            "author": "శ్రీశ్రీ (Sri Sri)",
+            "subject": "Telugu Literature",
+            "language": "Telugu",
+            "rack_no": 4,
+            "column_no": 2,
+            "total_copies": 3,
+        },
+    )
+    f_aiml_id, f_cse_id, s_aiml_id = f_aiml.id, f_cse.id, s_aiml.id
+    db.close()
+
+    client = TestClient(app)
+    s_h = {"Authorization": f"Bearer {client.post('/api/auth/login', json={'identifier': '24501A4204', 'password': 'pass123'}).json()['access_token']}"}
+    fa_h = {"Authorization": f"Bearer {client.post('/api/auth/login', json={'identifier': 'FAC_AIML', 'password': 'pass123'}).json()['access_token']}"}
+    fc_h = {"Authorization": f"Bearer {client.post('/api/auth/login', json={'identifier': 'FAC_CSE', 'password': 'pass123'}).json()['access_token']}"}
+    adm_h = {"Authorization": f"Bearer {client.post('/api/auth/login', json={'identifier': 'ADM_COM', 'password': 'pass123'}).json()['access_token']}"}
+
+    # 1. Private Profile Avatar (strictly visible ONLY to uploader; /uploads/private_avatars/* blocked!)
+    img = Image.new("RGB", (64, 64), color=(250, 204, 21))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    up = client.post("/api/auth/me/avatar", files={"file": ("me.png", buf.getvalue(), "image/png")}, headers=s_h)
+    assert up.status_code == 200 and up.json()["has_avatar"] is True
+    assert client.get("/api/auth/me/avatar", headers=s_h).status_code == 200
+    assert client.get("/api/auth/me/avatar", headers=fa_h).status_code == 404
+    assert client.get("/uploads/private_avatars/anything.png", headers=fa_h).status_code == 403
+
+    # 2. Department-scoped Faculty <-> Student Doubt Messaging
+    contacts = client.get("/api/community/doubts/contacts", headers=s_h).json()["contacts"]
+    assert [c["id"] for c in contacts] == [f_aiml_id]  # CSE faculty NOT visible to AI & ML student!
+
+    # Cross-department messaging MUST return HTTP 403
+    blocked = client.post(f"/api/community/doubts/thread/{f_cse_id}", json={"body": "Hello CSE"}, headers=s_h)
+    assert blocked.status_code == 403
+
+    # Same-department student -> faculty -> reply works!
+    sent = client.post(f"/api/community/doubts/thread/{f_aiml_id}", json={"body": "How do vanishing gradients occur?"}, headers=s_h)
+    assert sent.status_code == 200
+    thread = client.get(f"/api/community/doubts/thread/{s_aiml_id}", headers=fa_h).json()["messages"]
+    assert len(thread) == 1 and "vanishing gradients" in thread[0]["body"]
+
+    # 3. Telugu Unicode + English transliteration + language filter search
+    r_uni = client.get("/api/books?q=మహాప్రస్థానం", headers=s_h).json()
+    assert r_uni["total"] == 1
+    r_eng = client.get("/api/books?q=sri%20sri&language=Telugu", headers=s_h).json()
+    assert r_eng["total"] == 1 and r_eng["items"][0]["language"] == "Telugu"
+
+    # 4. Admin Announcement Popup (shown once per user; dismissed per account; stays in history)
+    ann = client.post(
+        "/api/community/announcements",
+        json={"title": "Mid-Exam Timings", "body": "Library open till 9 PM.", "priority": "urgent", "show_popup": True},
+        headers=adm_h,
+    )
+    assert ann.status_code == 200
+    ann_id = ann.json()["id"]
+
+    # Both student and faculty see it initially
+    assert len(client.get("/api/community/announcements/unseen", headers=s_h).json()["items"]) == 1
+    assert len(client.get("/api/community/announcements/unseen", headers=fa_h).json()["items"]) == 1
+
+    # Student dismisses it -> never appears again for student, STILL appears for faculty!
+    assert client.post(f"/api/community/announcements/{ann_id}/dismiss", headers=s_h).status_code == 200
+    assert len(client.get("/api/community/announcements/unseen", headers=s_h).json()["items"]) == 0
+    assert len(client.get("/api/community/announcements/unseen", headers=fa_h).json()["items"]) == 1
+    assert len(client.get("/api/community/announcements", headers=s_h).json()["items"]) == 1
+
+    # 5. Study Leaderboard + Holidays & Timings
+    lb = client.get("/api/community/leaderboard", headers=s_h)
+    assert lb.status_code == 200
+    assert "top3" in lb.json() and "rest" in lb.json()
+
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+    today_ist = (_dt.now(_tz.utc) + _td(hours=5, minutes=30)).date().isoformat()
+    hol = client.post(
+        "/api/community/holidays",
+        json={"holiday_date": today_ist, "title": "Sankranti Holiday", "holiday_type": "holiday"},
+        headers=adm_h,
+    )
+    assert hol.status_code == 200
+    hol_list = client.get("/api/community/holidays", headers=s_h).json()
+    assert hol_list["status_tone"] == "holiday"
+    assert hol_list["is_open_now"] is False
+    assert "Sankranti" in hol_list["status_label"]

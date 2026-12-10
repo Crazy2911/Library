@@ -35,6 +35,7 @@ class User(Base):
     role: Mapped[str] = mapped_column(String(20), nullable=False, default="student")
     department: Mapped[str] = mapped_column(String(60), nullable=False, default="CSE")
     phone: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    avatar_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
@@ -52,6 +53,7 @@ class Book(Base):
     title: Mapped[str] = mapped_column(String(300), nullable=False, index=True)
     author: Mapped[str] = mapped_column(String(240), nullable=False, index=True)
     subject: Mapped[str] = mapped_column(String(100), nullable=False, default="General", index=True)
+    language: Mapped[str] = mapped_column(String(30), nullable=False, default="English", index=True)
     publisher: Mapped[str | None] = mapped_column(String(180), nullable=True)
     year: Mapped[int | None] = mapped_column(Integer, nullable=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -326,3 +328,98 @@ class StoredFile(Base):
     content_type: Mapped[str] = mapped_column(String(120), nullable=False, default="application/octet-stream")
     data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class FinePayment(Base):
+    """Student UPI fine payment submissions awaiting Admin UTR verification."""
+    __tablename__ = "fine_payments"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    loan_id: Mapped[int] = mapped_column(Integer, ForeignKey("loans.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    amount: Mapped[int] = mapped_column(Integer, nullable=False)
+    utr_ref: Mapped[str] = mapped_column(String(120), unique=True, nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending", index=True)
+    note: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    verified_by: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    loan: Mapped["Loan"] = relationship("Loan")
+    user: Mapped["User"] = relationship("User", foreign_keys=[user_id])
+
+    __table_args__ = (
+        CheckConstraint("amount > 0", name="ck_fine_payments_amount"),
+        CheckConstraint("status IN ('pending', 'verified', 'rejected')", name="ck_fine_payments_status"),
+    )
+
+
+class DepartmentMessage(Base):
+    """Department-scoped Faculty <-> Student doubt messaging."""
+    __tablename__ = "department_messages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    department: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    student_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    faculty_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    sender_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    is_read: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
+    student: Mapped["User"] = relationship("User", foreign_keys=[student_id])
+    faculty: Mapped["User"] = relationship("User", foreign_keys=[faculty_id])
+    sender: Mapped["User"] = relationship("User", foreign_keys=[sender_id])
+
+
+class Announcement(Base):
+    """Library-wide announcements published by Admin (shown once per user as login popup + history)."""
+    __tablename__ = "announcements"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    category: Mapped[str] = mapped_column(String(30), nullable=False, default="general")
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
+    created_by: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
+    author: Mapped["User | None"] = relationship("User", foreign_keys=[created_by])
+
+    __table_args__ = (
+        CheckConstraint("category IN ('general', 'exam', 'holiday', 'event')", name="ck_announcements_category"),
+    )
+
+
+class AnnouncementDismissal(Base):
+    """Tracks per-user dismissal so each login popup announcement appears strictly once per account."""
+    __tablename__ = "announcement_dismissals"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    announcement_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("announcements.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    dismissed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("announcement_id", "user_id", name="uq_announcement_dismissal_user"),
+    )
+
+
+class LibraryHoliday(Base):
+    """Official PVPSIT library holidays, half-days, and exam extended timings."""
+    __tablename__ = "library_holidays"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    holiday_date: Mapped[date] = mapped_column(Date, unique=True, nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(160), nullable=False)
+    holiday_type: Mapped[str] = mapped_column(String(30), nullable=False, default="holiday")
+    custom_hours: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    note: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    created_by: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("holiday_type IN ('holiday', 'half_day', 'exam_extended')", name="ck_library_holidays_type"),
+    )

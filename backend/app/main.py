@@ -16,6 +16,7 @@ from app.api import (
     books,
     chat,
     circulation,
+    community,
     easyprint,
     notifications,
     papers,
@@ -36,6 +37,17 @@ logger = logging.getLogger("slh.main")
 async def lifespan(app: FastAPI):
     cfg = get_settings()
     Base.metadata.create_all(bind=engine)
+
+    # Safe idempotent column additions for pre-existing deployments (SQLite / Postgres)
+    from sqlalchemy import inspect as sa_inspect
+    insp = sa_inspect(engine)
+    with engine.begin() as conn:
+        user_cols = {c["name"] for c in insp.get_columns("users")}
+        if "avatar_key" not in user_cols:
+            conn.execute(text("ALTER TABLE users ADD COLUMN avatar_key VARCHAR(255)"))
+        book_cols = {c["name"] for c in insp.get_columns("books")}
+        if "language" not in book_cols:
+            conn.execute(text("ALTER TABLE books ADD COLUMN language VARCHAR(30) NOT NULL DEFAULT 'English'"))
 
     # Auto-seed once on brand-new empty deployments (Render/Railway/Docker first boot)
     if cfg.AUTO_SEED:
@@ -103,6 +115,7 @@ app.include_router(todos.router)
 app.include_router(notifications.router)
 app.include_router(papers.router)
 app.include_router(admin.router)
+app.include_router(community.router)
 
 
 @app.get("/api/health")
@@ -127,7 +140,11 @@ def health(db: Session = Depends(get_db)):
 
 @app.get("/uploads/{file_key:path}")
 def serve_upload(file_key: str, db: Session = Depends(get_db)):
-    """Serve uploaded covers / UPI QR from disk cache with automatic DB blob fallback."""
+    """Serve uploaded covers / UPI QR from disk cache with automatic DB blob fallback.
+    Private user profile avatars are strictly blocked here and served ONLY via /api/auth/me/avatar.
+    """
+    if file_key.startswith("private_avatars/"):
+        raise HTTPException(status_code=403, detail="Private profile images are only accessible to their owner")
     try:
         res = read_file_bytes(db, file_key)
     except ValueError:

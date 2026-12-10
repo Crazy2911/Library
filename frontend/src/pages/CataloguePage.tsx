@@ -13,6 +13,7 @@ export function CataloguePage() {
   const [params, setParams] = useSearchParams()
   const [q, setQ] = useState(params.get('q') || '')
   const [subject, setSubject] = useState('all')
+  const [language, setLanguage] = useState<'all' | 'English' | 'Telugu'>('all')
   const [availableOnly, setAvailableOnly] = useState(false)
   const [rackFilter, setRackFilter] = useState<number | null>(
     params.get('rack') ? Number(params.get('rack')) : null
@@ -39,10 +40,10 @@ export function CataloguePage() {
   })
 
   const { data, isLoading } = useQuery({
-    queryKey: ['books', q, subject, availableOnly, rackFilter, colFilter],
+    queryKey: ['books', q, subject, language, availableOnly, rackFilter, colFilter],
     queryFn: () =>
       api<{ total: number; items: Book[] }>(
-        `/api/books?q=${encodeURIComponent(q)}&subject=${encodeURIComponent(subject)}&available=${availableOnly}` +
+        `/api/books?q=${encodeURIComponent(q)}&subject=${encodeURIComponent(subject)}&language=${encodeURIComponent(language)}&available=${availableOnly}` +
           `${rackFilter ? `&rack_no=${rackFilter}` : ''}` +
           `${rackFilter && colFilter ? `&column_no=${colFilter}` : ''}&limit=60`
       ),
@@ -59,6 +60,7 @@ export function CataloguePage() {
     // Clear conflicting search/subject filters so clicking ANY rack always displays its books
     setQ('')
     setSubject('all')
+    setLanguage('all')
     setAvailableOnly(false)
     setParams({})
     setRackFilter(rackNo)
@@ -177,7 +179,33 @@ export function CataloguePage() {
             setQ(val)
             setParams(val ? { q: val } : {}, { replace: true })
           }}
+          placeholder="Search English or తెలుగు books: 'Operating Systems', 'మహాప్రస్థానం', 'Sri Sri', 'Telugu'…"
         />
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#8C7A5B]">Language:</span>
+          {([
+            { id: 'all', label: 'All Languages' },
+            { id: 'English', label: 'English' },
+            { id: 'Telugu', label: 'తెలుగు (Telugu)' },
+          ] as const).map((lang) => (
+            <button
+              key={lang.id}
+              type="button"
+              onClick={() => {
+                setLanguage(lang.id)
+                setRackFilter(null)
+                setColFilter(null)
+              }}
+              className={`rounded-full px-3.5 py-1 text-xs font-bold transition ${
+                language === lang.id
+                  ? 'bg-[#1F1A11] text-[#FEF08A] shadow-sm'
+                  : 'bg-white border border-amber-200 text-[#5C513D] hover:bg-amber-50'
+              }`}
+            >
+              {lang.label}
+            </button>
+          ))}
+        </div>
         <div className="flex flex-wrap items-center gap-2">
           <Filter className="h-3.5 w-3.5 text-[#8C7A5B]" />
           <button
@@ -232,11 +260,12 @@ export function CataloguePage() {
             No books matched {q ? `"${q}"` : rackFilter ? `Rack ${rackFilter}` : 'the selected filters'}
           </p>
           <p className="text-xs text-[#786B53]">Try clearing filters or choosing another subject/rack.</p>
-          {(q || subject !== 'all' || rackFilter || availableOnly) && (
+          {(q || subject !== 'all' || language !== 'all' || rackFilter || availableOnly) && (
             <button
               onClick={() => {
                 setQ('')
                 setSubject('all')
+                setLanguage('all')
                 setRackFilter(null)
                 setColFilter(null)
                 setAvailableOnly(false)
@@ -260,9 +289,16 @@ export function CataloguePage() {
 
               <div className="flex min-w-0 flex-1 flex-col justify-between">
                 <div>
-                  <h3 className="line-clamp-2 text-sm font-extrabold text-[#1F1A11] group-hover:text-amber-800">
-                    {book.title}
-                  </h3>
+                  <div className="flex items-start justify-between gap-1.5">
+                    <h3 className="line-clamp-2 text-sm font-extrabold text-[#1F1A11] group-hover:text-amber-800">
+                      {book.title}
+                    </h3>
+                    {book.language === 'Telugu' && (
+                      <span className="shrink-0 rounded-full bg-orange-100 px-2 py-0.5 text-[10px] font-extrabold text-orange-800">
+                        తెలుగు
+                      </span>
+                    )}
+                  </div>
                   <p className="mt-0.5 truncate text-xs text-[#786B53]">{book.author}</p>
                 </div>
 

@@ -4,6 +4,8 @@ import {
   Armchair,
   BookOpen,
   CheckCircle2,
+  Download,
+  FileSpreadsheet,
   IndianRupee,
   Search,
   Users,
@@ -24,7 +26,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { api } from '../../lib/api'
+import { api, downloadFile } from '../../lib/api'
 import { PVPSIT_RACKS, RackView3D } from '../../components/RackView3D'
 import { Analytics3DChart } from '../../components/Analytics3DChart'
 import type { Book } from '../../types'
@@ -77,10 +79,36 @@ export function AdminDashboard() {
           <h1 className="font-serif text-3xl font-bold text-[#1F1A11]">Library Admin Analytics & 3D Insights</h1>
           <p className="mt-0.5 text-xs text-[#786B53]">Real-time SQL metrics across inventory, circulation, attendance, seats, and EasyPrint</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {isFetching && (
             <span className="text-[11px] font-semibold text-amber-700">Updating…</span>
           )}
+          <button
+            type="button"
+            onClick={() =>
+              downloadFile(
+                `/api/analytics/admin/export?days=${days}&fmt=xlsx`,
+                `PVPSIT_Library_Analytics_${days}d.xlsx`
+              )
+            }
+            className="btn-secondary py-1.5 text-xs"
+            title="Download full multi-sheet Excel workbook with KPIs, trends, department usage, peak hours, top borrowers, and rack heatmap"
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700" /> Export Excel
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              downloadFile(
+                `/api/analytics/admin/export?days=${days}&fmt=csv`,
+                `PVPSIT_Library_Analytics_${days}d.csv`
+              )
+            }
+            className="btn-ghost py-1.5 text-xs"
+            title="Download analytics summary as CSV"
+          >
+            <Download className="h-3.5 w-3.5" /> CSV
+          </button>
           <div className="flex items-center gap-1.5 rounded-full border border-amber-200 bg-white p-1 shadow-sm">
             {[7, 30, 90].map((d) => (
               <button

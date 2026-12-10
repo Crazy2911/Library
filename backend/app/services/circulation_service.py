@@ -6,7 +6,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.database import atomic_write_lock, is_postgres
-from app.models import AuditLog, Book, BookCopy, BookRequest, Loan, Notification, User
+from app.models import AuditLog, Book, BookCopy, BookRequest, FinePayment, Loan, Notification, PrintJob, User
+from app.services.qr_service import build_upi_uri, generate_qr_data_url
 from app.services.settings_service import get_all_settings
 
 
@@ -373,3 +374,176 @@ def settle_loan_fine(db: Session, loan_id: int, admin: User, amount: int | None 
     db.commit()
     db.refresh(loan)
     return loan
+
+
+def check_duplicate_utr(db: Session, utr_ref: str) -> bool:
+    """Enforce global UTR uniqueness across ALL fine payments and EasyPrint payments."""
+    clean = (utr_ref or "").strip().upper()
+    if not clean:
+        return False
+    in_fines = db.query(FinePayment).filter(FinePayment.utr_ref.ilike(clean)).first() is not None
+    if in_fines:
+        return True
+    in_prints = db.query(PrintJob).filter(PrintJob.payment_ref.ilike(clean)).first() is not None
+    return in_prints
+
+
+def get_loan_fine_payment_info(db: Session, loan_id: int, user: User) -> dict[str, Any]:
+    """Return dynamic exact-amount UPI QR + library static UPI QR for paying a loan's fine."""
+    loan = db.get(Loan, loan_id)
+    if not loan or (loan.user_id != user.id and user.role != "admin"):
+        raise ValueError("Loan not found")
+    cfg = get_all_settings(db)
+    fine_rate = int(cfg.get("fine_per_day", 1))
+    metrics = compute_loan_metrics(loan, fine_per_day=fine_rate)
+    outstanding = int(metrics["fine_outstanding"])
+    vpa = (cfg.get("upi_vpa") or "pvpsitlibrary@sbi").strip()
+    payee = (cfg.get("upi_payee_name") or "PVPSIT Central Library").strip()
+    static_qr = (cfg.get("upi_qr_image_url") or "").strip()
+
+    upi_uri = build_upi_uri(vpa, payee, max(1, outstanding), f"FINE-LOAN-{loan.id}") if vpa and outstanding > 0 else ""
+    dynamic_qr = generate_qr_data_url(upi_uri, box_size=7) if upi_uri else ""
+
+    latest_pay = (
+        db.query(FinePayment)
+        .filter(FinePayment.loan_id == loan.id)
+        .order_by(FinePayment.submitted_at.desc())
+        .first()
+    )
+    return {
+        "loan_id": loan.id,
+        "book_title": loan.copy.book.title,
+        "accession_no": loan.copy.accession_no,
+        "days_overdue": metrics["days_overdue"],
+        "fine_outstanding": outstanding,
+        "upi_vpa": vpa,
+        "upi_payee_name": payee,
+        "dynamic_upi_qr": dynamic_qr,
+        "static_upi_qr_url": static_qr,
+        "latest_payment": serialize_fine_payment(latest_pay) if latest_pay else None,
+    }
+
+
+def serialize_fine_payment(p: FinePayment) -> dict[str, Any]:
+    return {
+        "id": p.id,
+        "loan_id": p.loan_id,
+        "book_title": p.loan.copy.book.title if p.loan and p.loan.copy else "",
+        "accession_no": p.loan.copy.accession_no if p.loan and p.loan.copy else "",
+        "user_id": p.user_id,
+        "user_name": p.user.name if p.user else "",
+        "user_roll_no": p.user.roll_no if p.user else "",
+        "user_department": p.user.department if p.user else "",
+        "amount": p.amount,
+        "utr_ref": p.utr_ref,
+        "status": p.status,
+        "note": p.note,
+        "submitted_at": p.submitted_at,
+        "verified_at": p.verified_at,
+    }
+
+
+def submit_fine_payment(db: Session, loan_id: int, user: User, utr_ref: str) -> FinePayment:
+    utr_clean = (utr_ref or "").strip().upper()
+    if len(utr_clean) < 4:
+        raise ValueError("Please enter a valid UPI Transaction ID / UTR (at least 4 characters)")
+
+    with atomic_write_lock(db):
+        loan = db.get(Loan, loan_id)
+        if not loan or (loan.user_id != user.id and user.role != "admin"):
+            raise ValueError("Loan not found")
+
+        fine_rate = int(get_all_settings(db).get("fine_per_day", 1))
+        metrics = compute_loan_metrics(loan, fine_per_day=fine_rate)
+        outstanding = int(metrics["fine_outstanding"])
+        if outstanding <= 0:
+            raise ValueError("There is no unpaid fine on this loan")
+
+        pending_same = (
+            db.query(FinePayment)
+            .filter(FinePayment.loan_id == loan.id, FinePayment.status == "pending")
+            .first()
+        )
+        if pending_same:
+            raise ValueError(
+                f"A fine payment (UTR {pending_same.utr_ref}) is already pending librarian verification for this loan"
+            )
+
+        if check_duplicate_utr(db, utr_clean):
+            raise ValueError(f"Duplicate UTR error: '{utr_clean}' has already been submitted! Please enter your unique UPI UTR.")
+
+        pay = FinePayment(
+            loan_id=loan.id,
+            user_id=loan.user_id,
+            amount=outstanding,
+            utr_ref=utr_clean,
+            status="pending",
+        )
+        db.add(pay)
+        admins = db.query(User).filter(User.role == "admin", User.is_active.is_(True)).all()
+        for adm in admins:
+            db.add(
+                Notification(
+                    user_id=adm.id,
+                    title="Fine UPI Payment Submitted",
+                    body=f"{user.name} ({user.roll_no}) submitted ₹{outstanding} fine payment (UTR: {utr_clean}) for '{loan.copy.book.title}'.",
+                    link="/admin/circulation",
+                )
+            )
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise ValueError(f"Duplicate UTR error: '{utr_clean}' has already been submitted!")
+        db.refresh(pay)
+        return pay
+
+
+def verify_fine_payment(
+    db: Session, payment_id: int, admin: User, approve: bool, note: str | None = None
+) -> FinePayment:
+    with atomic_write_lock(db):
+        pay = db.get(FinePayment, payment_id)
+        if not pay:
+            raise ValueError("Fine payment record not found")
+        if pay.status != "pending":
+            raise ValueError(f"Fine payment is already {pay.status}")
+
+        pay.verified_by = admin.id
+        pay.verified_at = datetime.now(timezone.utc)
+        pay.note = (note or "").strip() or None
+
+        loan = pay.loan
+        if approve:
+            pay.status = "verified"
+            loan.fine_paid = int(loan.fine_paid or 0) + int(pay.amount)
+            db.add(
+                Notification(
+                    user_id=pay.user_id,
+                    title="Library Fine Verified & Cleared",
+                    body=f"Your ₹{pay.amount} fine payment (UTR: {pay.utr_ref}) for '{loan.copy.book.title}' was verified. Fine balance is now ₹0!",
+                    link="/my-library",
+                )
+            )
+            db.add(
+                AuditLog(
+                    actor_id=admin.id,
+                    action="verify_fine_utr",
+                    entity="fine_payment",
+                    entity_id=str(pay.id),
+                    data={"loan_id": loan.id, "amount": pay.amount, "utr": pay.utr_ref},
+                )
+            )
+        else:
+            pay.status = "rejected"
+            db.add(
+                Notification(
+                    user_id=pay.user_id,
+                    title="Fine UTR Payment Rejected",
+                    body=f"Your fine payment (UTR: {pay.utr_ref}) could not be verified. {pay.note or 'Please re-check your UTR and resubmit.'}",
+                    link="/my-library",
+                )
+            )
+        db.commit()
+        db.refresh(pay)
+        return pay

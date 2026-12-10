@@ -31,10 +31,11 @@ router = APIRouter(prefix="/api/books", tags=["books"])
 def list_books(
     q: str = Query(default=""),
     subject: str | None = Query(default=None),
+    language: str | None = Query(default=None),
     available: bool = Query(default=False),
     rack_no: int | None = Query(default=None),
     column_no: int | None = Query(default=None),
-    limit: int = Query(default=36, ge=1, le=100),
+    limit: int = Query(default=36, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ):
@@ -42,6 +43,7 @@ def list_books(
         db,
         q=q,
         subject=subject,
+        language=language,
         available_only=available,
         rack_no=rack_no,
         column_no=column_no,

@@ -27,6 +27,7 @@ class UserOut(BaseModel):
     role: str
     department: str
     phone: str | None = None
+    has_avatar: bool = False
     is_active: bool = True
     borrow_limit: int = 3
     loan_days: int = 30
@@ -58,6 +59,7 @@ class BookCreate(BaseModel):
     title: str
     author: str
     subject: str = "General"
+    language: str = "English"
     isbn: str | None = None
     publisher: str | None = None
     year: int | None = None
@@ -72,6 +74,7 @@ class BookUpdate(BaseModel):
     title: str | None = None
     author: str | None = None
     subject: str | None = None
+    language: str | None = None
     isbn: str | None = None
     publisher: str | None = None
     year: int | None = None

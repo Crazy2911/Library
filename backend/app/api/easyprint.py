@@ -70,10 +70,20 @@ def submit_payment(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
+    from app.services.circulation_service import check_duplicate_utr
+
     job = db.get(PrintJob, job_id)
     if not job or (job.user_id != user.id and user.role != "admin"):
         raise HTTPException(status_code=404, detail="Print job not found")
-    job.payment_ref = (payload.payment_ref or "DEMO-PAID").strip()
+    ref_clean = (payload.payment_ref or "").strip().upper()
+    if len(ref_clean) < 4:
+        raise HTTPException(status_code=400, detail="Enter a valid UPI UTR reference (at least 4 characters)")
+    if (job.payment_ref or "").strip().upper() != ref_clean and check_duplicate_utr(db, ref_clean):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Duplicate UTR error: '{ref_clean}' has already been used for another payment!",
+        )
+    job.payment_ref = ref_clean
     job.status = "paid" if user.role == "admin" else "awaiting_payment"
     db.commit()
     db.refresh(job)

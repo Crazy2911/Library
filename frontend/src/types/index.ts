@@ -6,6 +6,7 @@ export interface User {
   role: 'student' | 'faculty' | 'admin'
   department: string
   phone?: string | null
+  has_avatar?: boolean
   is_active: boolean
   borrow_limit: number
   loan_days: number
@@ -24,6 +25,7 @@ export interface Book {
   title: string
   author: string
   subject: string
+  language?: string
   publisher?: string | null
   year?: number | null
   description?: string | null
@@ -93,6 +95,14 @@ export interface Loan {
   fine_paid: number
   fine_waived: number
   fine_outstanding: number
+  latest_fine_payment?: {
+    id: number
+    amount: number
+    utr_ref: string
+    status: 'pending' | 'verified' | 'rejected'
+    note?: string | null
+    submitted_at: string
+  } | null
 }
 
 export interface Seat {

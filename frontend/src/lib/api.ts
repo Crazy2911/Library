@@ -17,7 +17,7 @@ export function getTabAccessToken(): string | null {
   }
 }
 
-export type SyncTopic = 'seats' | 'circulation' | 'books' | 'print' | 'attendance' | 'users' | 'all'
+export type SyncTopic = 'seats' | 'circulation' | 'books' | 'print' | 'attendance' | 'users' | 'community' | 'all'
 
 export function notifyCrossTabSync(topic: SyncTopic = 'all'): void {
   try {
@@ -37,6 +37,7 @@ function inferSyncTopic(path: string): SyncTopic | null {
   if (path.startsWith('/api/books')) return 'books'
   if (path.startsWith('/api/print')) return 'print'
   if (path.startsWith('/api/attendance')) return 'attendance'
+  if (path.startsWith('/api/community')) return 'community'
   if (path.startsWith('/api/auth/register') || path.startsWith('/api/admin/users')) return 'users'
   if (path.startsWith('/api/admin/settings') || path.startsWith('/api/admin/reset-demo')) return 'all'
   return null
@@ -175,3 +176,5 @@ export async function downloadPdfFile(url: string, fallbackFilename: string): Pr
   a.remove()
   setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000)
 }
+
+export const downloadFile = downloadPdfFile

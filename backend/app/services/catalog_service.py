@@ -45,6 +45,7 @@ def serialize_book(book: Book, include_copies: bool = False) -> dict[str, Any]:
         "title": book.title,
         "author": book.author,
         "subject": book.subject,
+        "language": getattr(book, "language", "English") or "English",
         "publisher": book.publisher,
         "year": book.year,
         "description": _ensure_rich_description(book),
@@ -63,7 +64,7 @@ def serialize_book(book: Book, include_copies: bool = False) -> dict[str, Any]:
     return data
 
 
-_TOKEN_RE = re.compile(r"[a-z0-9]+")
+_TOKEN_RE = re.compile(r"[a-z0-9\u0c00-\u0c7f]+")
 
 
 def _damerau_levenshtein(a: str, b: str, max_dist: int = 2) -> int:
@@ -154,7 +155,9 @@ def _fuzzy_score(query: str, book: Book) -> float:
     rack_meta = _RACK_META_MAP.get(book.rack_no)
     col_label = rack_meta["columns"].get(book.column_no, "") if rack_meta else ""
     rack_label = rack_meta["short_label"] if rack_meta else ""
-    hay_text = f"{title} {author} {subject} {rack_label} {col_label}".lower()
+    lang = (getattr(book, "language", "English") or "English").lower()
+    desc = (book.description or "").lower()
+    hay_text = f"{title} {author} {subject} {lang} {rack_label} {col_label} {desc[:220]}".lower()
     hay_tokens = _TOKEN_RE.findall(hay_text)
     if not hay_tokens:
         return 0.0
@@ -174,6 +177,7 @@ def search_books(
     db: Session,
     q: str = "",
     subject: str | None = None,
+    language: str | None = None,
     available_only: bool = False,
     rack_no: int | None = None,
     column_no: int | None = None,
@@ -183,6 +187,8 @@ def search_books(
     stmt = select(Book).options(selectinload(Book.copies))
     if subject and subject.lower() != "all":
         stmt = stmt.where(func.lower(Book.subject) == subject.lower())
+    if language and language.lower() != "all":
+        stmt = stmt.where(func.lower(Book.language) == language.lower())
     if rack_no is not None:
         stmt = stmt.where(Book.rack_no == rack_no)
     if column_no is not None:
@@ -260,6 +266,7 @@ def create_book_with_copies(db: Session, data: dict[str, Any]) -> Book:
         title=data["title"].strip(),
         author=data["author"].strip(),
         subject=(data.get("subject") or "General").strip(),
+        language=(data.get("language") or "English").strip(),
         publisher=data.get("publisher"),
         year=data.get("year"),
         description=data.get("description"),
