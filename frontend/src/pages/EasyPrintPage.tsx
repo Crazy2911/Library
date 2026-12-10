@@ -1,7 +1,8 @@
 import { useState } from 'react'
-import { CheckCircle2, Download, FileText, Printer, QrCode, Sparkles, Upload } from 'lucide-react'
+import { CheckCircle2, Download, FileText, Printer, QrCode, ShieldCheck, Sparkles, Upload, Zap } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, downloadPdfFile, formatDateTimeIST } from '../lib/api'
+import { openRazorpayCheckout } from '../lib/razorpay'
 import type { PrintJob } from '../types'
 
 export function EasyPrintPage() {
@@ -19,6 +20,52 @@ export function EasyPrintPage() {
   const [previewSalt, setPreviewSalt] = useState(0)
   const [downloadingId, setDownloadingId] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [rzpBusy, setRzpBusy] = useState(false)
+
+  const { data: rzpStatus } = useQuery({
+    queryKey: ['razorpay-status'],
+    queryFn: () => api<{ enabled: boolean; mode: string; key_id: string }>('/api/payments/razorpay/status'),
+    staleTime: 30000,
+  })
+
+  const payPrintViaRazorpay = async (job: PrintJob) => {
+    setError(null)
+    setRzpBusy(true)
+    try {
+      const order = await api<any>(`/api/payments/razorpay/print-order/${job.id}`, { method: 'POST' })
+      await openRazorpayCheckout({
+        key: order.key_id,
+        amount: order.amount_paise,
+        currency: order.currency,
+        name: 'PVPSIT EasyPrint',
+        description: order.description,
+        order_id: order.order_id,
+        prefill: order.prefill,
+        onSuccess: async (resp) => {
+          try {
+            const res = await api<any>(`/api/payments/razorpay/print-verify/${job.id}`, {
+              method: 'POST',
+              body: JSON.stringify(resp),
+            })
+            setActiveJob((prev) => (prev ? { ...prev, status: res.status || 'paid', payment_ref: res.payment_ref } : prev))
+            qc.invalidateQueries({ queryKey: ['my-print-jobs'] })
+          } catch (err: any) {
+            setError(err.message || 'Razorpay verification failed')
+          } finally {
+            setRzpBusy(false)
+          }
+        },
+        onDismiss: () => setRzpBusy(false),
+        onError: (errText) => {
+          setError(errText)
+          setRzpBusy(false)
+        },
+      })
+    } catch (e: any) {
+      setError(e.message || 'Could not open Razorpay Checkout')
+      setRzpBusy(false)
+    }
+  }
 
   const handleDownload = async (job: PrintJob) => {
     setError(null)
@@ -445,20 +492,41 @@ export function EasyPrintPage() {
             </div>
 
             {activeJob.status === 'draft' ? (
-              <div className="mx-auto max-w-sm space-y-2.5">
+              <div className="mx-auto max-w-sm space-y-3">
+                {rzpStatus?.enabled && (
+                  <div className="rounded-2xl border-2 border-emerald-300 bg-emerald-50/75 p-3.5 text-left space-y-2">
+                    <div className="flex items-center justify-between text-xs font-extrabold text-emerald-900">
+                      <span className="inline-flex items-center gap-1">
+                        <Zap className="h-3.5 w-3.5 text-emerald-600" /> Instant Auto-Verify (Razorpay)
+                      </span>
+                      <span className="rounded-full bg-white px-2 py-0.5 text-[10px] uppercase border border-emerald-200">
+                        {rzpStatus.mode === 'test' ? 'Test Mode' : 'Live'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => payPrintViaRazorpay(activeJob)}
+                      disabled={rzpBusy}
+                      className="btn-primary w-full justify-center py-2 text-xs"
+                    >
+                      <ShieldCheck className="h-4 w-4" />{' '}
+                      {rzpBusy ? 'Opening Razorpay…' : `Pay ₹${activeJob.cost} Instantly`}
+                    </button>
+                  </div>
+                )}
                 <input
                   value={paymentRef}
                   onChange={(e) => setPaymentRef(e.target.value)}
-                  placeholder="Enter UPI UTR / Ref # (optional for demo)"
+                  placeholder="Or enter UPI UTR / Ref #"
                   className="input text-xs"
                 />
                 <button
                   onClick={() => payMut.mutate()}
                   disabled={payMut.isPending}
-                  className="btn-primary w-full"
+                  className={rzpStatus?.enabled ? 'btn-secondary w-full' : 'btn-primary w-full'}
                   title="Submit your UPI payment reference to the library print queue"
                 >
-                  <CheckCircle2 className="h-4 w-4" /> Confirm Payment
+                  <CheckCircle2 className="h-4 w-4" /> Confirm Manual Payment
                 </button>
               </div>
             ) : (

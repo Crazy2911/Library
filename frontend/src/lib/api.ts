@@ -34,6 +34,7 @@ export function notifyCrossTabSync(topic: SyncTopic = 'all'): void {
 function inferSyncTopic(path: string): SyncTopic | null {
   if (path.startsWith('/api/seats')) return 'seats'
   if (path.startsWith('/api/circulation')) return 'circulation'
+  if (path.startsWith('/api/payments')) return 'all'
   if (path.startsWith('/api/books')) return 'books'
   if (path.startsWith('/api/print')) return 'print'
   if (path.startsWith('/api/attendance')) return 'attendance'

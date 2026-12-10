@@ -22,23 +22,33 @@ from app.services.storage_service import save_file
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
 
+def _safe_settings_response(cfg: dict) -> dict:
+    env = get_settings()
+    hidden = {"smtp_password", "razorpay_key_secret", "razorpay_webhook_secret"}
+    safe = {k: v for k, v in cfg.items() if k not in hidden}
+    safe["smtp_password_configured"] = bool(cfg.get("smtp_password") or env.SMTP_PASSWORD or env.BREVO_API_KEY)
+    rzp_id = (cfg.get("razorpay_key_id") or env.RAZORPAY_KEY_ID or "").strip()
+    rzp_sec = (cfg.get("razorpay_key_secret") or env.RAZORPAY_KEY_SECRET or "").strip()
+    rzp_wh = (cfg.get("razorpay_webhook_secret") or env.RAZORPAY_WEBHOOK_SECRET or "").strip()
+    safe["razorpay_key_id"] = rzp_id
+    safe["razorpay_secret_configured"] = bool(rzp_sec)
+    safe["razorpay_webhook_configured"] = bool(rzp_wh)
+    safe["razorpay_configured"] = bool(rzp_id and rzp_sec)
+    safe["razorpay_mode"] = (
+        "test" if rzp_id.startswith("rzp_test_") else ("live" if rzp_id.startswith("rzp_live_") else "unconfigured")
+    )
+    return safe
+
+
 @router.get("/settings")
 def get_settings_api(db: Session = Depends(get_db), _: User = Depends(require_admin)):
-    cfg = get_all_settings(db)
-    env = get_settings()
-    # Never leak raw SMTP password back to the browser
-    safe = {k: v for k, v in cfg.items() if k != "smtp_password"}
-    safe["smtp_password_configured"] = bool(cfg.get("smtp_password") or env.SMTP_PASSWORD or env.BREVO_API_KEY)
-    return safe
+    return _safe_settings_response(get_all_settings(db))
 
 
 @router.put("/settings")
 def update_settings_api(payload: SettingsUpdate, db: Session = Depends(get_db), _: User = Depends(require_admin)):
     updated = set_settings(db, payload.updates)
-    env = get_settings()
-    safe = {k: v for k, v in updated.items() if k != "smtp_password"}
-    safe["smtp_password_configured"] = bool(updated.get("smtp_password") or env.SMTP_PASSWORD or env.BREVO_API_KEY)
-    return safe
+    return _safe_settings_response(updated)
 
 
 @router.post("/test-email")

@@ -836,3 +836,88 @@ def test_private_avatar_doubts_telugu_announcements_leaderboard_holidays():
     assert hol_list["status_tone"] == "holiday"
     assert hol_list["is_open_now"] is False
     assert "Sankranti" in hol_list["status_label"]
+
+
+def test_razorpay_signature_verification_and_webhook_autoclear():
+    import hashlib
+    import hmac
+    import json as _json
+
+    db = TestingSessionLocal()
+    admin = _make_user(db, "ADM_RZP", "admin", "LIB")
+    s1 = _make_user(db, "24501A4204", "student", "AI & ML")
+    book = create_book_with_copies(
+        db,
+        {"title": "AI Modern Approach", "author": "Russell & Norvig", "subject": "AI & ML", "rack_no": 3, "column_no": 1, "total_copies": 2},
+    )
+    copy = db.query(BookCopy).filter(BookCopy.book_id == book.id).first()
+    now = datetime.now(timezone.utc)
+    loan = Loan(copy_id=copy.id, user_id=s1.id, issued_at=now - timedelta(days=35), due_date=date.today() - timedelta(days=5), issued_by=admin.id)
+    db.add(loan)
+    db.commit()
+    loan_id = loan.id
+    db.close()
+
+    client = TestClient(app)
+    adm_h = {"Authorization": f"Bearer {client.post('/api/auth/login', json={'identifier': 'ADM_RZP', 'password': 'pass123'}).json()['access_token']}"}
+    s_h = {"Authorization": f"Bearer {client.post('/api/auth/login', json={'identifier': '24501A4204', 'password': 'pass123'}).json()['access_token']}"}
+
+    # 1. Configure Razorpay Test Keys via Admin Settings (secret must NOT leak back!)
+    key_secret = "rzp_test_secret_abc123"
+    wh_secret = "whsec_demo_999"
+    upd = client.put(
+        "/api/admin/settings",
+        json={"updates": {"razorpay_key_id": "rzp_test_demoKey1", "razorpay_key_secret": key_secret, "razorpay_webhook_secret": wh_secret}},
+        headers=adm_h,
+    )
+    assert upd.status_code == 200
+    body = upd.json()
+    assert body["razorpay_configured"] is True
+    assert body["razorpay_mode"] == "test"
+    assert "razorpay_key_secret" not in body and "razorpay_webhook_secret" not in body
+
+    st = client.get("/api/payments/razorpay/status", headers=s_h).json()
+    assert st["enabled"] is True and st["mode"] == "test"
+
+    # 2. Forged signature MUST be rejected
+    bad = client.post(
+        f"/api/payments/razorpay/fine-verify/{loan_id}",
+        json={"razorpay_order_id": "order_RZP01", "razorpay_payment_id": "pay_RZP01", "razorpay_signature": "forged"},
+        headers=s_h,
+    )
+    assert bad.status_code == 400
+
+    # 3. Genuine HMAC-SHA256 signature auto-clears the overdue fine immediately!
+    order_id = "order_RZP01"
+    pay_id = "pay_RZP01"
+    valid_sig = hmac.new(key_secret.encode(), f"{order_id}|{pay_id}".encode(), hashlib.sha256).hexdigest()
+    ok = client.post(
+        f"/api/payments/razorpay/fine-verify/{loan_id}",
+        json={"razorpay_order_id": order_id, "razorpay_payment_id": pay_id, "razorpay_signature": valid_sig},
+        headers=s_h,
+    )
+    assert ok.status_code == 200
+    assert ok.json()["fine_outstanding"] == 0
+    assert client.get("/api/circulation/my/loans", headers=s_h).json()["total_outstanding_fine"] == 0
+
+    # 4. Official Razorpay Webhook replay with same payment_id is 100% idempotent (and bad webhook sig rejected!)
+    wh_payload = _json.dumps(
+        {
+            "event": "payment.captured",
+            "payload": {
+                "payment": {
+                    "entity": {
+                        "id": pay_id,
+                        "order_id": order_id,
+                        "amount": 500,
+                        "notes": {"type": "fine", "loan_id": str(loan_id)},
+                    }
+                }
+            },
+        }
+    ).encode()
+    assert client.post("/api/payments/razorpay/webhook", content=wh_payload, headers={"X-Razorpay-Signature": "bad"}).status_code == 400
+
+    wh_sig = hmac.new(wh_secret.encode(), wh_payload, hashlib.sha256).hexdigest()
+    wh_ok = client.post("/api/payments/razorpay/webhook", content=wh_payload, headers={"X-Razorpay-Signature": wh_sig})
+    assert wh_ok.status_code == 200 and wh_ok.json()["already_verified"] is True

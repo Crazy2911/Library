@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Database, Mail, RefreshCw, Save, ShieldCheck, Upload } from 'lucide-react'
+import { Copy, Database, Mail, RefreshCw, Save, ShieldCheck, Upload, Zap } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../lib/api'
 
@@ -7,6 +7,8 @@ export function AdminSettingsPage() {
   const qc = useQueryClient()
   const [form, setForm] = useState<any>(null)
   const [smtpPassword, setSmtpPassword] = useState('')
+  const [razorpaySecret, setRazorpaySecret] = useState('')
+  const [razorpayWebhookSecret, setRazorpayWebhookSecret] = useState('')
   const [testEmail, setTestEmail] = useState('')
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
 
@@ -48,6 +50,7 @@ export function AdminSettingsPage() {
         smtp_user: form.smtp_user,
         smtp_from_email: form.smtp_from_email,
         smtp_from_name: form.smtp_from_name,
+        razorpay_key_id: (form.razorpay_key_id || '').trim(),
         borrow_limit: {
           student: Number(form.borrow_limit?.student ?? 3),
           faculty: Number(form.borrow_limit?.faculty ?? 5),
@@ -60,13 +63,18 @@ export function AdminSettingsPage() {
         },
       }
       if (smtpPassword.trim()) updates.smtp_password = smtpPassword.trim()
+      if (razorpaySecret.trim()) updates.razorpay_key_secret = razorpaySecret.trim()
+      if (razorpayWebhookSecret.trim()) updates.razorpay_webhook_secret = razorpayWebhookSecret.trim()
       return api('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ updates }) })
     },
     onSuccess: (updated) => {
       setForm(updated)
       setSmtpPassword('')
+      setRazorpaySecret('')
+      setRazorpayWebhookSecret('')
       setMsg({ ok: true, text: 'Settings saved!' })
       qc.invalidateQueries({ queryKey: ['admin-settings'] })
+      qc.invalidateQueries({ queryKey: ['razorpay-status'] })
     },
     onError: (e: any) => setMsg({ ok: false, text: e.message }),
   })
@@ -277,6 +285,82 @@ export function AdminSettingsPage() {
                 <Upload className="h-4 w-4" /> Upload QR
                 <input type="file" accept="image/*" className="hidden" onChange={(e) => e.target.files?.[0] && uploadQr(e.target.files[0])} />
               </label>
+            </div>
+          </div>
+
+          {/* Razorpay Instant Auto-Verification Config */}
+          <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-extrabold text-emerald-950">
+                <Zap className="h-4 w-4 text-emerald-600" /> Razorpay Instant Auto-Verification (Fines & EasyPrint)
+              </div>
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold uppercase ${
+                  form.razorpay_configured
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-amber-100 text-amber-800'
+                }`}
+              >
+                {form.razorpay_configured
+                  ? `Active (${form.razorpay_mode === 'test' ? 'Test Mode' : 'Live'})`
+                  : 'Not Configured'}
+              </span>
+            </div>
+            <p className="text-[11px] text-emerald-900/80">
+              Paste your free <strong>Razorpay Test Keys</strong> (<code>rzp_test_…</code> — zero KYC needed!) or Live Keys to auto-clear overdue fines and EasyPrint payments in ~2 seconds with HMAC cryptographic verification.
+            </p>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block font-semibold text-slate-700">Razorpay Key ID</label>
+                <input
+                  value={form.razorpay_key_id || ''}
+                  onChange={(e) => setForm({ ...form, razorpay_key_id: e.target.value })}
+                  placeholder="rzp_test_xxxxxxxxxxxx"
+                  className="input bg-white font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-slate-700">
+                  Razorpay Key Secret{' '}
+                  {form.razorpay_secret_configured && <span className="text-emerald-700">(Saved ✓)</span>}
+                </label>
+                <input
+                  type="password"
+                  value={razorpaySecret}
+                  onChange={(e) => setRazorpaySecret(e.target.value)}
+                  placeholder="Paste Razorpay Key Secret"
+                  className="input bg-white font-mono text-xs"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-slate-700">
+                Webhook Secret <span className="font-normal text-slate-500">(optional, for server-to-server webhook)</span>{' '}
+                {form.razorpay_webhook_configured && <span className="text-emerald-700">(Saved ✓)</span>}
+              </label>
+              <input
+                type="password"
+                value={razorpayWebhookSecret}
+                onChange={(e) => setRazorpayWebhookSecret(e.target.value)}
+                placeholder="Optional Razorpay webhook secret"
+                className="input bg-white font-mono text-xs"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-white px-3 py-2 text-[11px]">
+              <span className="truncate font-mono text-slate-600">
+                Webhook URL: {typeof window !== 'undefined' ? `${window.location.origin}/api/payments/razorpay/webhook` : '/api/payments/razorpay/webhook'}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const url = `${window.location.origin}/api/payments/razorpay/webhook`
+                  navigator.clipboard?.writeText(url)
+                  setMsg({ ok: true, text: `Copied webhook URL: ${url}` })
+                }}
+                className="btn-ghost shrink-0 px-2 py-1 text-[11px]"
+              >
+                <Copy className="h-3 w-3" /> Copy
+              </button>
             </div>
           </div>
 

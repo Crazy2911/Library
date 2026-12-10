@@ -661,8 +661,18 @@ def seed_database(reset: bool = False) -> None:
 
         preserved_settings: dict[str, object] = {}
         if reset:
-            # Preserve live email/Brevo settings configured on Render across Demo Reset
-            keep_keys = {"smtp_host", "smtp_port", "smtp_user", "smtp_password", "smtp_from_email", "smtp_from_name"}
+            # Preserve live email/Brevo & Razorpay settings configured on Render across Demo Reset
+            keep_keys = {
+                "smtp_host",
+                "smtp_port",
+                "smtp_user",
+                "smtp_password",
+                "smtp_from_email",
+                "smtp_from_name",
+                "razorpay_key_id",
+                "razorpay_key_secret",
+                "razorpay_webhook_secret",
+            }
             for row in db.query(AppSetting).filter(AppSetting.key.in_(keep_keys)).all():
                 if row.value:
                     preserved_settings[row.key] = row.value

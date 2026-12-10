@@ -22,6 +22,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "smtp_user": "",
     "smtp_from_email": "",
     "smtp_from_name": "PVPSIT Central Library",
+    "razorpay_key_id": "",
 }
 
 
@@ -43,8 +44,9 @@ def get_setting(db: Session, key: str, default: Any = None) -> Any:
 
 
 def set_settings(db: Session, updates: dict[str, Any]) -> dict[str, Any]:
+    secret_keys = {"smtp_password", "razorpay_key_secret", "razorpay_webhook_secret"}
     for key, value in updates.items():
-        if key not in DEFAULT_SETTINGS and key not in ("smtp_password",):
+        if key not in DEFAULT_SETTINGS and key not in secret_keys:
             continue
         row = db.get(AppSetting, key)
         if row:

@@ -20,6 +20,7 @@ from app.api import (
     easyprint,
     notifications,
     papers,
+    payments,
     seats,
     todos,
 )
@@ -115,6 +116,7 @@ app.include_router(chat.router)
 app.include_router(todos.router)
 app.include_router(notifications.router)
 app.include_router(papers.router)
+app.include_router(payments.router)
 app.include_router(admin.router)
 app.include_router(community.router)
 
