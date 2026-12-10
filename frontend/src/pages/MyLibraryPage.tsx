@@ -1,8 +1,7 @@
 import { useState } from 'react'
-import { AlertCircle, BookMarked, CheckCircle2, Clock, IndianRupee, QrCode, RefreshCw, ShieldCheck, X, Zap } from 'lucide-react'
+import { AlertCircle, BookMarked, CheckCircle2, Clock, IndianRupee, QrCode, RefreshCw, X } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, formatDateIST, formatDateTimeIST } from '../lib/api'
-import { openRazorpayCheckout } from '../lib/razorpay'
 import type { BookRequest, Loan } from '../types'
 
 interface FineQrInfo {
@@ -23,13 +22,6 @@ export function MyLibraryPage() {
   const [payLoanId, setPayLoanId] = useState<number | null>(null)
   const [utrRef, setUtrRef] = useState('')
   const [payErr, setPayErr] = useState<string | null>(null)
-  const [rzpBusy, setRzpBusy] = useState(false)
-
-  const { data: rzpStatus } = useQuery({
-    queryKey: ['razorpay-status'],
-    queryFn: () => api<{ enabled: boolean; mode: string; key_id: string }>('/api/payments/razorpay/status'),
-    staleTime: 30000,
-  })
 
   const { data: loansData } = useQuery({
     queryKey: ['my-loans'],
@@ -76,51 +68,6 @@ export function MyLibraryPage() {
     },
     onError: (e: any) => setPayErr(e.message || 'Could not submit fine payment'),
   })
-
-  const payViaRazorpay = async (loanId: number) => {
-    setPayErr(null)
-    setRzpBusy(true)
-    try {
-      const order = await api<any>(`/api/payments/razorpay/fine-order/${loanId}`, { method: 'POST' })
-      await openRazorpayCheckout({
-        key: order.key_id,
-        amount: order.amount_paise,
-        currency: order.currency,
-        name: 'PVPSIT Central Library',
-        description: order.description,
-        order_id: order.order_id,
-        prefill: order.prefill,
-        onSuccess: async (resp) => {
-          try {
-            const res = await api<any>(`/api/payments/razorpay/fine-verify/${loanId}`, {
-              method: 'POST',
-              body: JSON.stringify(resp),
-            })
-            setMsg({
-              ok: true,
-              text: `Fine auto-verified via Razorpay (${resp.razorpay_payment_id})! Balance is now ₹${res.fine_outstanding ?? 0} — zero admin wait.`,
-            })
-            setPayLoanId(null)
-            setPayErr(null)
-            qc.invalidateQueries({ queryKey: ['my-loans'] })
-            qc.invalidateQueries({ queryKey: ['notifications'] })
-          } catch (err: any) {
-            setPayErr(err.message || 'Signature verification failed')
-          } finally {
-            setRzpBusy(false)
-          }
-        },
-        onDismiss: () => setRzpBusy(false),
-        onError: (errText) => {
-          setPayErr(errText)
-          setRzpBusy(false)
-        },
-      })
-    } catch (e: any) {
-      setPayErr(e.message || 'Could not initialize Razorpay checkout')
-      setRzpBusy(false)
-    }
-  }
 
   const activeLoans = (loansData?.items || []).filter((l) => l.status !== 'returned')
   const pastLoans = (loansData?.items || []).filter((l) => l.status === 'returned')
@@ -332,40 +279,6 @@ export function MyLibraryPage() {
                     <span className="font-serif text-2xl font-bold text-rose-700">₹{fineQrInfo.fine_outstanding}</span>
                   </div>
                 </div>
-
-                {/* Instant Auto-Verified Razorpay Checkout (Clears fine in ~2s with zero manual admin verification!) */}
-                {rzpStatus?.enabled && (
-                  <div className="rounded-2xl border-2 border-emerald-300 bg-emerald-50/75 p-4 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-900">
-                        <Zap className="h-4 w-4 text-emerald-600" /> Instant Auto-Verify (Razorpay UPI / Cards)
-                      </span>
-                      <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-extrabold uppercase text-emerald-800 border border-emerald-200">
-                        {rzpStatus.mode === 'test' ? 'Test Mode' : 'Live'}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-emerald-800/90">
-                      Pay in 1 click — cryptographically verified by Razorpay in ~2 seconds and clears your fine to ₹0 automatically (no UTR typing or admin wait!).
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => payViaRazorpay(payLoanId)}
-                      disabled={rzpBusy}
-                      className="btn-primary w-full justify-center py-2.5 text-xs"
-                    >
-                      <ShieldCheck className="h-4 w-4" />{' '}
-                      {rzpBusy ? 'Opening Razorpay Checkout…' : `Pay ₹${fineQrInfo.fine_outstanding} Instantly (Auto-Verify)`}
-                    </button>
-                  </div>
-                )}
-
-                {rzpStatus?.enabled && (
-                  <div className="flex items-center gap-2 text-[10.5px] font-bold uppercase tracking-wider text-[#A3957B]">
-                    <div className="h-px flex-1 bg-amber-200" />
-                    <span>Or pay manually via UPI QR & UTR</span>
-                    <div className="h-px flex-1 bg-amber-200" />
-                  </div>
-                )}
 
                 <div className="flex flex-col items-center rounded-2xl border border-amber-200 bg-white p-4">
                   {fineQrInfo.dynamic_upi_qr ? (

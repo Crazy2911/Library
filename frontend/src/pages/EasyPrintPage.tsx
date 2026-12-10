@@ -469,15 +469,56 @@ export function EasyPrintPage() {
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           <div className="card space-y-4 p-6 text-center">
             <div className="inline-flex items-center gap-2 rounded-full bg-[#FEF3C7] px-3.5 py-1 text-xs font-extrabold text-[#854D0E]">
-              <QrCode className="h-4 w-4" /> Scan to Pay via any UPI App
+              {rzpStatus?.enabled ? (
+                <>
+                  <Zap className="h-4 w-4 text-emerald-700" /> Fast Checkout · Instant Auto-Verify
+                </>
+              ) : (
+                <>
+                  <QrCode className="h-4 w-4" /> Scan to Pay via any UPI App
+                </>
+              )}
             </div>
             <p className="text-2xl font-extrabold text-slate-900">₹{activeJob.cost}</p>
             <p className="text-xs text-slate-500">{activeJob.cost_formula} · Job #{activeJob.id}</p>
 
+            {activeJob.status === 'draft' && rzpStatus?.enabled && (
+              <div className="mx-auto max-w-sm rounded-2xl border-2 border-emerald-300 bg-emerald-50/75 p-4 text-left space-y-2.5">
+                <div className="flex items-center justify-between text-xs font-extrabold text-emerald-900">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Zap className="h-4 w-4 text-emerald-600" /> Razorpay Instant Pay
+                  </span>
+                  <span className="rounded-full bg-white px-2 py-0.5 text-[10px] uppercase border border-emerald-200">
+                    {rzpStatus.mode === 'test' ? 'Test Mode' : 'Live'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-emerald-900/80">
+                  Auto-verifies your payment in ~2 seconds and queues your print job immediately — zero UTR typing!
+                </p>
+                <button
+                  type="button"
+                  onClick={() => payPrintViaRazorpay(activeJob)}
+                  disabled={rzpBusy}
+                  className="btn-primary w-full justify-center py-2.5 text-xs"
+                >
+                  <ShieldCheck className="h-4 w-4" />{' '}
+                  {rzpBusy ? 'Opening Razorpay Checkout…' : `Pay ₹${activeJob.cost} Instantly (Razorpay)`}
+                </button>
+              </div>
+            )}
+
+            {activeJob.status === 'draft' && rzpStatus?.enabled && (
+              <div className="mx-auto flex max-w-sm items-center gap-2 text-[10.5px] font-bold uppercase tracking-wider text-[#A3957B]">
+                <div className="h-px flex-1 bg-amber-200" />
+                <span>Or pay manually via UPI QR</span>
+                <div className="h-px flex-1 bg-amber-200" />
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-center gap-6 py-2">
               {activeJob.dynamic_upi_qr && (
                 <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
-                  <img src={activeJob.dynamic_upi_qr} alt="UPI QR" className="mx-auto h-48 w-48" />
+                  <img src={activeJob.dynamic_upi_qr} alt="UPI QR" className="mx-auto h-44 w-44" />
                   <p className="mt-1.5 text-[11px] font-semibold text-slate-700">
                     Exact Amount UPI QR ({activeJob.upi_vpa})
                   </p>
@@ -485,39 +526,18 @@ export function EasyPrintPage() {
               )}
               {activeJob.static_upi_qr_url && (
                 <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
-                  <img src={activeJob.static_upi_qr_url} alt="Library UPI QR" className="mx-auto h-48 w-48 object-contain" />
+                  <img src={activeJob.static_upi_qr_url} alt="Library UPI QR" className="mx-auto h-44 w-44 object-contain" />
                   <p className="mt-1.5 text-[11px] font-semibold text-slate-700">Admin Uploaded Library QR</p>
                 </div>
               )}
             </div>
 
             {activeJob.status === 'draft' ? (
-              <div className="mx-auto max-w-sm space-y-3">
-                {rzpStatus?.enabled && (
-                  <div className="rounded-2xl border-2 border-emerald-300 bg-emerald-50/75 p-3.5 text-left space-y-2">
-                    <div className="flex items-center justify-between text-xs font-extrabold text-emerald-900">
-                      <span className="inline-flex items-center gap-1">
-                        <Zap className="h-3.5 w-3.5 text-emerald-600" /> Instant Auto-Verify (Razorpay)
-                      </span>
-                      <span className="rounded-full bg-white px-2 py-0.5 text-[10px] uppercase border border-emerald-200">
-                        {rzpStatus.mode === 'test' ? 'Test Mode' : 'Live'}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => payPrintViaRazorpay(activeJob)}
-                      disabled={rzpBusy}
-                      className="btn-primary w-full justify-center py-2 text-xs"
-                    >
-                      <ShieldCheck className="h-4 w-4" />{' '}
-                      {rzpBusy ? 'Opening Razorpay…' : `Pay ₹${activeJob.cost} Instantly`}
-                    </button>
-                  </div>
-                )}
+              <div className="mx-auto max-w-sm space-y-2.5">
                 <input
                   value={paymentRef}
                   onChange={(e) => setPaymentRef(e.target.value)}
-                  placeholder="Or enter UPI UTR / Ref #"
+                  placeholder="Enter UPI UTR / Ref # (manual fallback)"
                   className="input text-xs"
                 />
                 <button
@@ -531,7 +551,7 @@ export function EasyPrintPage() {
               </div>
             ) : (
               <div className="mx-auto max-w-sm rounded-xl bg-emerald-50 p-3 text-xs font-semibold text-emerald-800">
-                Payment submitted ({activeJob.payment_ref}) · Status: <span className="uppercase">{activeJob.status}</span>
+                Payment verified ({activeJob.payment_ref}) · Status: <span className="uppercase">{activeJob.status}</span>
               </div>
             )}
           </div>

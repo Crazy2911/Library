@@ -292,7 +292,7 @@ export function AdminSettingsPage() {
           <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-3 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 font-extrabold text-emerald-950">
-                <Zap className="h-4 w-4 text-emerald-600" /> Razorpay Instant Auto-Verification (Fines & EasyPrint)
+                <Zap className="h-4 w-4 text-emerald-600" /> Razorpay Instant Auto-Verification (EasyPrint)
               </div>
               <span
                 className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold uppercase ${
@@ -307,7 +307,7 @@ export function AdminSettingsPage() {
               </span>
             </div>
             <p className="text-[11px] text-emerald-900/80">
-              Paste your free <strong>Razorpay Test Keys</strong> (<code>rzp_test_…</code> — zero KYC needed!) or Live Keys to auto-clear overdue fines and EasyPrint payments in ~2 seconds with HMAC cryptographic verification.
+              Paste your free <strong>Razorpay Test Keys</strong> (<code>rzp_test_…</code> — zero KYC needed!) or Live Keys to auto-verify EasyPrint jobs in ~2 seconds with HMAC cryptographic verification. Library Fines remain manual UPI QR + UTR verified by the librarian.
             </p>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div>
