@@ -555,3 +555,53 @@ def test_chatbot_natural_language_exam_prep_and_abbreviations():
     r4 = asyncio.run(handle_chat_message(db, user, "how much to print 20 pages double sided?"))
     assert "₹20" in r4["reply"]
     db.close()
+
+
+def test_isbn_validation_smart_rack_suggestion_and_duplicate_guard():
+    import asyncio
+    from app.services.catalog_service import (
+        is_valid_isbn,
+        lookup_isbn_metadata,
+        normalize_isbn,
+        suggest_rack_and_column,
+    )
+
+    # 1. Normalization & checksum validation (handles hyphens, spaces, prefixes, bad check digits)
+    assert normalize_isbn("ISBN 978-0-13-468599-1") == "9780134685991"
+    assert is_valid_isbn("9780134685991") is True
+    assert is_valid_isbn("0131103628") is True
+    assert is_valid_isbn("9780134685999") is False  # bad check digit caught!
+    assert is_valid_isbn("12345") is False
+
+    # 2. Smart PVPSIT rack & column suggestion across engineering & MBA departments
+    assert suggest_rack_and_column("Python Crash Course", "Programming")[:2] == (2, 2)
+    assert suggest_rack_and_column("Hands-On Machine Learning", "AI")[:2] == (3, 4)
+    assert suggest_rack_and_column("CMOS VLSI Design", "Electronics")[:2] == (6, 5)
+    assert suggest_rack_and_column("Engineering Thermodynamics", "Mechanical")[:2] == (8, 2)
+    assert suggest_rack_and_column("Principles of Marketing", "Business")[:2] == (10, 1)
+
+    # 3. Duplicate guard + invalid ISBN raises ValueError cleanly
+    db = TestingSessionLocal()
+    existing = create_book_with_copies(
+        db,
+        {
+            "isbn": "9780134685991",
+            "title": "Effective Java",
+            "author": "Joshua Bloch",
+            "subject": "CSE",
+            "rack_no": 2,
+            "column_no": 2,
+            "total_copies": 2,
+        },
+    )
+    with pytest.raises(ValueError, match="Invalid ISBN"):
+        asyncio.run(lookup_isbn_metadata("9780134685999", db=db))
+
+    info = asyncio.run(lookup_isbn_metadata("978-0-13-468599-1", db=db))
+    assert info is not None
+    assert info["title"]
+    assert info["cover_url"]
+    assert info["suggested_rack_no"] == 2 and info["suggested_column_no"] == 2
+    assert info["existing_book"] is not None
+    assert info["existing_book"]["id"] == existing.id
+    db.close()

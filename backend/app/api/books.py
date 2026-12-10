@@ -79,10 +79,16 @@ def book_cover_svg(book_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/isbn/{isbn}")
-async def isbn_lookup(isbn: str, _: User = Depends(require_admin)):
-    info = await lookup_isbn_openlibrary(isbn)
+async def isbn_lookup(isbn: str, db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    try:
+        info = await lookup_isbn_openlibrary(isbn, db=db)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     if not info:
-        raise HTTPException(status_code=404, detail="ISBN not found on Open Library")
+        raise HTTPException(
+            status_code=404,
+            detail="ISBN not found in Open Library, Google Books, or Crossref. You can still enter the book details manually.",
+        )
     return info
 
 

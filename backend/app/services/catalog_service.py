@@ -391,42 +391,357 @@ def generate_book_labels_pdf(book: Book) -> bytes:
     return out.getvalue()
 
 
-async def lookup_isbn_openlibrary(isbn: str) -> dict[str, Any] | None:
-    clean = "".join(ch for ch in isbn if ch.isalnum())
-    if len(clean) not in (10, 13):
+def normalize_isbn(raw: str) -> str:
+    """Extract clean ISBN-10 or ISBN-13 characters from barcode/QR/manual text."""
+    text = (raw or "").strip().upper()
+    # Look for a 13-digit EAN/ISBN starting with 978/979 first (handles URLs or prefixed strings)
+    m13 = re.search(r"(97[89][\d\-\s]{10,16})", text)
+    if m13:
+        digits = "".join(ch for ch in m13.group(1) if ch.isdigit())
+        if len(digits) == 13:
+            return digits
+    cleaned = "".join(ch for ch in text if ch.isdigit() or ch == "X")
+    if len(cleaned) == 13 and cleaned.isdigit():
+        return cleaned
+    if len(cleaned) == 10 and cleaned[:9].isdigit():
+        return cleaned
+    return cleaned
+
+
+def is_valid_isbn(clean: str) -> bool:
+    """Verify ISBN-10 or ISBN-13 check digit so corrupted barcode scans are caught immediately."""
+    if len(clean) == 13 and clean.isdigit():
+        if not clean.startswith(("978", "979")):
+            return False
+        total = sum(int(d) * (1 if i % 2 == 0 else 3) for i, d in enumerate(clean[:12]))
+        chk = (10 - (total % 10)) % 10
+        return chk == int(clean[12])
+    if len(clean) == 10 and clean[:9].isdigit() and (clean[9].isdigit() or clean[9] == "X"):
+        total = sum((10 - i) * int(clean[i]) for i in range(9))
+        last = 10 if clean[9] == "X" else int(clean[9])
+        return (total + last) % 11 == 0
+    return False
+
+
+_RACK_KEYWORD_RULES: list[tuple[int, int, str, tuple[str, ...]]] = [
+    # Rack 1: CSE Arch, Digital Logic, Networks, Cloud, Security, Algorithms
+    (1, 1, "CSE", ("computer architecture", "microprocessor", "8051", "microcontroller", "embedded", "computer organization", "computer systems")),
+    (1, 2, "CSE", ("digital logic", "digital design", "operations research", "research methodology", "quantum")),
+    (1, 3, "IT", ("computer network", "networking", "tcp/ip", "cloud computing", "aws", "kubernetes", "docker")),
+    (1, 4, "IT", ("cryptography", "network security", "cyber", "web tech", "html", "javascript", "react", "internet of things", "iot")),
+    (1, 5, "CSE", ("algorithm", "data-intensive", "distributed system", "clrs")),
+    # Rack 2: Code, Java/Python/C++, Software Eng, OS, Compilers
+    (2, 1, "CSE", ("data structure", "let us c", "c programming", "programming in c")),
+    (2, 2, "CSE", ("python", "java", "c++", "kotlin", "rust", "golang", "typescript", "programming")),
+    (2, 3, "CSE", ("software engineering", "design pattern", "clean code", "refactoring", "agile", "devops", "uml")),
+    (2, 4, "CSE", ("operating system", "linux", "unix", "kernel", "shell")),
+    (2, 5, "CSE", ("compiler", "automata", "formal language", "computation")),
+    # Rack 3: DBMS, Big Data, Blockchain, AI, ML, DL, NLP
+    (3, 1, "CSE", ("database", "dbms", "sql", "oracle", "postgres")),
+    (3, 2, "IT", ("mongodb", "nosql", "hadoop", "spark", "big data", "blockchain", "bitcoin", "ethereum")),
+    (3, 3, "AI & ML", ("artificial intelligence", "data mining", "expert system")),
+    (3, 4, "AI & ML", ("machine learning", "deep learning", "neural network", "pattern recognition", "scikit", "tensorflow", "pytorch")),
+    (3, 5, "AI & ML", ("data science", "natural language", "nlp", "speech and language", "computer graphics", "opengl", "llm", "transformer")),
+    # Rack 4: English, GRE, IELTS, Aptitude, Ethics, MEFA
+    (4, 1, "English & GRE", ("gre", "toefl", "vocabulary")),
+    (4, 2, "English & GRE", ("ielts", "english grammar", "composition", "communication")),
+    (4, 3, "English & GRE", ("aptitude", "reasoning", "quantitative", "placement")),
+    (4, 4, "Humanities", ("ethics", "human values", "philosophy", "constitution")),
+    (4, 5, "Humanities", ("managerial economics", "mefa", "economics")),
+    # Rack 5: Maths, Physics, Chemistry, Engineering Drawing
+    (5, 1, "Mathematics", ("engineering mathematics", "calculus", "differential equation")),
+    (5, 2, "Mathematics", ("discrete math", "linear algebra", "matrix", "graph theory")),
+    (5, 3, "Mathematics", ("probability", "stochastic", "statistics", "numerical analysis")),
+    (5, 4, "Physics", ("physics", "mechanics", "optics", "electromagnetism")),
+    (5, 5, "Chemistry", ("chemistry", "engineering drawing", "engineering graphics")),
+    # Rack 6: ECE
+    (6, 1, "ECE", ("electronic devices", "circuit theory", "semiconductor", "pulse", "switching")),
+    (6, 2, "ECE", ("microelectronic", "integrated circuit", "op-amp", "analog")),
+    (6, 3, "ECE", ("signals and systems", "signal processing", "dsp", "fourier")),
+    (6, 4, "ECE", ("communication system", "antenna", "microwave", "wireless", "5g", "rf ")),
+    (6, 5, "ECE", ("vlsi", "cmos", "optical fiber", "radar", "image processing", "verilog", "vhdl")),
+    # Rack 7: EEE
+    (7, 1, "EEE", ("electric circuit", "network analysis")),
+    (7, 2, "EEE", ("electric machin", "transformer", "induction motor", "synchronous")),
+    (7, 3, "EEE", ("power system", "high voltage", "switchgear", "protection")),
+    (7, 4, "EEE", ("power electronics", "measurement", "instrumentation")),
+    (7, 5, "EEE", ("control system", "control engineering", "renewable", "solar", "smart grid")),
+    # Rack 8: Mechanical
+    (8, 1, "MECH", ("statics", "dynamics", "materials science", "metallurgy")),
+    (8, 2, "MECH", ("thermodynamics", "heat and mass", "heat transfer", "thermal", "ic engine")),
+    (8, 3, "MECH", ("fluid mechanics", "hydraulic", "aerodynamics", "turbomachin")),
+    (8, 4, "MECH", ("mechanical engineering design", "machine design", "theory of machines", "kinematics", "vibration")),
+    (8, 5, "MECH", ("manufacturing", "robotics", "cad/cam", "cnc", "mechatronics", "finite element")),
+    # Rack 9: Civil
+    (9, 1, "CIVIL", ("structural analysis", "mechanics of materials", "strength of materials")),
+    (9, 2, "CIVIL", ("concrete", "reinforced concrete", "rcc", "prestressed")),
+    (9, 3, "CIVIL", ("steel structure", "building construction", "architecture")),
+    (9, 4, "CIVIL", ("soil mechanics", "geotechnical", "foundation", "surveying")),
+    (9, 5, "CIVIL", ("highway", "transportation", "environmental engineering", "hydrology", "water resource")),
+    # Rack 10: MBA & Management
+    (10, 1, "MBA", ("marketing", "consumer behavior", "brand", "advertising")),
+    (10, 2, "MBA", ("financial management", "corporate finance", "accounting", "investment")),
+    (10, 3, "MBA", ("human resource", "organizational behavior", "leadership", "hrm")),
+    (10, 4, "MBA", ("operations management", "supply chain", "strategic management", "project management")),
+    (10, 5, "MBA", ("e-commerce", "business ethics", "soft skills", "sap ", "erp", "entrepreneurship", "management")),
+]
+
+
+def suggest_rack_and_column(title: str, subject: str = "", description: str = "") -> tuple[int, int, str]:
+    """Infer the best PVPSIT Rack (1-10), Column (1-5), and Department subject from book metadata.
+    Uses word-boundary matching ranked by longest keyword match so e.g. 'thermodynamics'
+    matches Rack 8 Col 2 rather than 'dynamics' in Col 1.
+    """
+    hay = f"{title} {subject} {description}".lower()
+    best: tuple[int, int, int, str] | None = None
+    for rack_no, col_no, dept_subj, kws in _RACK_KEYWORD_RULES:
+        for kw in kws:
+            kw_clean = kw.strip()
+            if not kw_clean:
+                continue
+            if re.search(r"(?<![a-z0-9])" + re.escape(kw_clean), hay):
+                score = len(kw_clean)
+                if best is None or score > best[0]:
+                    best = (score, rack_no, col_no, dept_subj)
+    if best is not None:
+        return best[1], best[2], best[3]
+    # Default safe placement for general reading / uncategorized titles
+    return 4, 2, (subject.strip()[:50] or "General")
+
+
+def _parse_year(raw: str | int | None) -> int | None:
+    if isinstance(raw, int):
+        return raw if 1800 <= raw <= 2100 else None
+    if not raw:
         return None
-    url = f"https://openlibrary.org/api/books?bibkeys=ISBN:{clean}&format=json&jscmd=data"
-    try:
-        async with httpx.AsyncClient(timeout=6.0) as client:
-            resp = await client.get(url)
-            if resp.status_code != 200:
+    m = re.search(r"\b(19\d{2}|20\d{2})\b", str(raw))
+    return int(m.group(1)) if m else None
+
+
+async def _fetch_json_with_retry(client: httpx.AsyncClient, url: str, params: dict | None = None, retries: int = 1) -> dict | None:
+    for attempt in range(retries + 1):
+        try:
+            resp = await client.get(url, params=params)
+            if resp.status_code == 200:
+                return resp.json()
+            if resp.status_code in (429, 404):
                 return None
-            payload = resp.json()
-            item = payload.get(f"ISBN:{clean}")
-            if not item:
+        except Exception:
+            if attempt >= retries:
                 return None
-            authors = ", ".join(a.get("name", "") for a in item.get("authors", []) if a.get("name"))
-            publishers = ", ".join(p.get("name", "") for p in item.get("publishers", []) if p.get("name"))
-            subjects = [s.get("name", "") for s in item.get("subjects", []) if s.get("name")]
-            year = None
-            pub_date = item.get("publish_date", "")
-            for tok in pub_date.replace(",", " ").split():
-                if tok.isdigit() and len(tok) == 4:
-                    year = int(tok)
-                    break
-            cover = item.get("cover", {}).get("medium") or f"https://covers.openlibrary.org/b/isbn/{clean}-M.jpg?default=false"
-            return {
-                "isbn": clean,
-                "title": item.get("title", ""),
-                "author": authors or "Unknown Author",
-                "publisher": publishers or None,
-                "year": year,
-                "subject": subjects[0][:80] if subjects else "General",
-                "cover_url": cover,
-                "description": item.get("notes") if isinstance(item.get("notes"), str) else None,
+    return None
+
+
+async def lookup_isbn_metadata(isbn: str, db: Session | None = None) -> dict[str, Any] | None:
+    """Error-proof multi-source ISBN lookup with checksum validation, automatic retry/fallback,
+    duplicate detection in the local catalogue, reliable HTTPS cover URL, and smart PVPSIT rack/column suggestion.
+    """
+    clean = normalize_isbn(isbn)
+    if len(clean) not in (10, 13) or not is_valid_isbn(clean):
+        raise ValueError("Invalid ISBN-10 or ISBN-13 code. Please scan the book's back-cover barcode again or check the digits.")
+
+    i10 = isbn_to_isbn10(clean)
+    candidate_isbns = [x for x in (clean, i10) if x]
+
+    # Check if this ISBN is already in the PVPSIT catalogue (prevents accidental duplicate titles!)
+    existing_book_info = None
+    if db is not None:
+        existing = (
+            db.scalars(
+                select(Book).options(selectinload(Book.copies)).where(Book.isbn.in_(candidate_isbns))
+            ).first()
+        )
+        if existing:
+            existing_book_info = {
+                "id": existing.id,
+                "title": existing.title,
+                "author": existing.author,
+                "rack_no": existing.rack_no,
+                "column_no": existing.column_no,
+                "total_copies": len(existing.copies),
+                "available_copies": sum(1 for c in existing.copies if c.status == "available"),
             }
-    except Exception:
+
+    title = ""
+    author = ""
+    publisher = None
+    year = None
+    subjects: list[str] = []
+    description = None
+    cover_url = None
+    source = ""
+
+    headers = {"User-Agent": "PVPSIT-SmartLibraryHub/1.0 (library@pvpsit.ac.in)"}
+    async with httpx.AsyncClient(timeout=6.0, follow_redirects=True, headers=headers) as client:
+        # Provider 1: Open Library jscmd=data (fast, free, unlimited)
+        ol_data = await _fetch_json_with_retry(
+            client,
+            "https://openlibrary.org/api/books",
+            params={"bibkeys": f"ISBN:{clean}", "format": "json", "jscmd": "data"},
+            retries=1,
+        )
+        if ol_data and f"ISBN:{clean}" in ol_data:
+            item = ol_data[f"ISBN:{clean}"]
+            title = (item.get("title") or "").strip()
+            sub = (item.get("subtitle") or "").strip()
+            if title and sub and sub.lower() not in title.lower():
+                title = f"{title}: {sub}"
+            author = ", ".join(a.get("name", "") for a in item.get("authors", []) if a.get("name"))
+            publisher = ", ".join(p.get("name", "") for p in item.get("publishers", []) if p.get("name")) or None
+            subjects = [s.get("name", "") for s in item.get("subjects", []) if s.get("name")]
+            year = _parse_year(item.get("publish_date"))
+            notes = item.get("notes")
+            if isinstance(notes, str) and notes.strip():
+                description = notes.strip()[:500]
+            elif isinstance(notes, dict) and notes.get("value"):
+                description = str(notes["value"]).strip()[:500]
+            excerpts = item.get("excerpts") or []
+            if not description and excerpts and isinstance(excerpts[0], dict) and excerpts[0].get("text"):
+                description = str(excerpts[0]["text"]).strip()[:500]
+            ol_cover = (item.get("cover") or {}).get("large") or (item.get("cover") or {}).get("medium")
+            if ol_cover:
+                cover_url = ol_cover.replace("http://", "https://")
+            source = "Open Library"
+
+        # Provider 2: Open Library /isbn/{clean}.json + /works/{key}.json (catches missing editions & descriptions)
+        if not title or not description:
+            ol_ed = await _fetch_json_with_retry(client, f"https://openlibrary.org/isbn/{clean}.json", retries=1)
+            if ol_ed:
+                if not title and ol_ed.get("title"):
+                    title = str(ol_ed["title"]).strip()
+                    source = source or "Open Library"
+                if not publisher and ol_ed.get("publishers"):
+                    publisher = ", ".join(str(p) for p in ol_ed["publishers"][:2])
+                if not year:
+                    year = _parse_year(ol_ed.get("publish_date"))
+                if not description and ol_ed.get("description"):
+                    dval = ol_ed["description"]
+                    description = (dval.get("value") if isinstance(dval, dict) else str(dval)).strip()[:500]
+                # Fetch linked work for description/subjects if still missing
+                works = ol_ed.get("works") or []
+                if works and isinstance(works[0], dict) and works[0].get("key") and (not description or not subjects):
+                    wdata = await _fetch_json_with_retry(client, f"https://openlibrary.org{works[0]['key']}.json", retries=0)
+                    if wdata:
+                        if not description and wdata.get("description"):
+                            dval = wdata["description"]
+                            description = (dval.get("value") if isinstance(dval, dict) else str(dval)).strip()[:500]
+                        if not subjects and wdata.get("subjects"):
+                            subjects = [str(s) for s in wdata["subjects"][:5]]
+                # Fetch author name if still missing
+                if not author and ol_ed.get("authors"):
+                    names = []
+                    for a in ol_ed["authors"][:3]:
+                        if isinstance(a, dict) and a.get("key"):
+                            ad = await _fetch_json_with_retry(client, f"https://openlibrary.org{a['key']}.json", retries=0)
+                            if ad and ad.get("name"):
+                                names.append(str(ad["name"]))
+                    if names:
+                        author = ", ".join(names)
+
+        # Provider 3: Google Books API fallback (silently skipped if quota-limited / 429)
+        if not title or not author or not description:
+            gb = await _fetch_json_with_retry(
+                client,
+                "https://www.googleapis.com/books/v1/volumes",
+                params={"q": f"isbn:{clean}"},
+                retries=0,
+            )
+            items = (gb or {}).get("items") or []
+            if items:
+                vi = items[0].get("volumeInfo") or {}
+                if not title and vi.get("title"):
+                    title = str(vi["title"]).strip()
+                    source = source or "Google Books"
+                if not author and vi.get("authors"):
+                    author = ", ".join(str(a) for a in vi["authors"][:4])
+                if not publisher and vi.get("publisher"):
+                    publisher = str(vi["publisher"]).strip()
+                if not year:
+                    year = _parse_year(vi.get("publishedDate"))
+                if not subjects and vi.get("categories"):
+                    subjects = [str(c) for c in vi["categories"][:4]]
+                if not description and vi.get("description"):
+                    description = str(vi["description"]).strip()[:500]
+                thumb = (vi.get("imageLinks") or {}).get("thumbnail") or (vi.get("imageLinks") or {}).get("smallThumbnail")
+                if thumb and not cover_url:
+                    cover_url = str(thumb).replace("http://", "https://")
+
+        # Provider 4: Crossref API fallback (excellent for Springer, Elsevier, Pearson, IEEE academic books)
+        if not title:
+            cr = await _fetch_json_with_retry(
+                client,
+                "https://api.crossref.org/works",
+                params={"filter": f"isbn:{clean}", "rows": 1},
+                retries=0,
+            )
+            cr_items = ((cr or {}).get("message") or {}).get("items") or []
+            if cr_items:
+                ci = cr_items[0]
+                titles = ci.get("title") or []
+                if titles:
+                    title = str(titles[0]).strip()
+                    source = "Crossref Academic"
+                cr_authors = []
+                for a in (ci.get("author") or [])[:4]:
+                    nm = f"{a.get('given', '')} {a.get('family', '')}".strip()
+                    if nm:
+                        cr_authors.append(nm)
+                if cr_authors and not author:
+                    author = ", ".join(cr_authors)
+                if not publisher and ci.get("publisher"):
+                    publisher = str(ci["publisher"]).strip()
+                if not year:
+                    parts = ((ci.get("issued") or {}).get("date-parts") or [[None]])[0]
+                    year = _parse_year(parts[0] if parts else None)
+                if not subjects and ci.get("subject"):
+                    subjects = [str(s) for s in ci["subject"][:4]]
+
+    # Provider 5: Local existing DB record or curated seed fallback (works even completely offline!)
+    if not title and existing_book_info:
+        title = existing_book_info["title"]
+        author = existing_book_info["author"]
+        source = "PVPSIT Catalogue"
+    if not title:
+        from app.seed.engineering_books import ENGINEERING_BOOKS
+        for eb in ENGINEERING_BOOKS:
+            if eb.get("isbn") in candidate_isbns:
+                title = eb["title"]
+                author = eb["author"]
+                publisher = eb.get("publisher")
+                year = eb.get("year")
+                subjects = [eb.get("subject", "CSE")]
+                source = "PVPSIT Reference Index"
+                break
+
+    if not title:
         return None
+
+    # Always prefer reliable HTTPS Amazon ISBN-10 cover if available, falling back to provider cover
+    amazon_cover = isbn_to_cover_url(clean)
+    best_cover = amazon_cover or cover_url
+
+    raw_subject = subjects[0][:80] if subjects else ""
+    sug_rack, sug_col, sug_dept = suggest_rack_and_column(title, " ".join(subjects), description or "")
+
+    return {
+        "isbn": clean,
+        "title": title,
+        "author": author or "Unknown Author",
+        "publisher": publisher,
+        "year": year,
+        "subject": sug_dept or raw_subject or "General",
+        "raw_subjects": subjects[:5],
+        "cover_url": best_cover,
+        "description": description,
+        "suggested_rack_no": existing_book_info["rack_no"] if existing_book_info else sug_rack,
+        "suggested_column_no": existing_book_info["column_no"] if existing_book_info else sug_col,
+        "source": source or "Open Library",
+        "existing_book": existing_book_info,
+    }
+
+
+async def lookup_isbn_openlibrary(isbn: str, db: Session | None = None) -> dict[str, Any] | None:
+    return await lookup_isbn_metadata(isbn, db=db)
 
 
 _COVER_THEMES: dict[str, tuple[str, str, str, str]] = {
