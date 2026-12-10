@@ -632,8 +632,8 @@ def _seed_activity(
 
 
 def seed_database(reset: bool = False) -> None:
-    if reset:
-        Base.metadata.drop_all(bind=engine)
+    from app.models import AppSetting
+
     Base.metadata.create_all(bind=engine)
 
     db = SessionLocal()
@@ -642,8 +642,28 @@ def seed_database(reset: bool = False) -> None:
             print("Database already seeded. Use --reset to rebuild.")
             return
 
+        preserved_settings: dict[str, object] = {}
+        if reset:
+            # Preserve live email/Brevo settings configured on Render across Demo Reset
+            keep_keys = {"smtp_host", "smtp_port", "smtp_user", "smtp_password", "smtp_from_email", "smtp_from_name"}
+            for row in db.query(AppSetting).filter(AppSetting.key.in_(keep_keys)).all():
+                if row.value:
+                    preserved_settings[row.key] = row.value
+
+            # Delete rows in reverse FK dependency order inside ONE atomic transaction.
+            # Avoids PostgreSQL DROP TABLE ACCESS EXCLUSIVE deadlocks with live requests,
+            # and guarantees the DB is never left empty if anything fails mid-reset.
+            for table in reversed(Base.metadata.sorted_tables):
+                db.execute(table.delete())
+            db.flush()
+            db.expunge_all()
+
         rng = random.Random(42)
-        set_settings(db, DEFAULT_SETTINGS)
+        merged_settings = {**DEFAULT_SETTINGS, **preserved_settings}
+        for k, v in merged_settings.items():
+            db.add(AppSetting(key=k, value=v))
+        db.flush()
+
         users_by_role = _seed_users(db)
         books = _seed_books(db, rng)
         seats = _seed_seats(db)
@@ -658,6 +678,9 @@ def seed_database(reset: bool = False) -> None:
             f"{db.query(Loan).count()} loans, "
             f"{db.query(AttendanceSession).count()} attendance sessions."
         )
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()
 

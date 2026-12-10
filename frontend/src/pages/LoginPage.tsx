@@ -16,6 +16,33 @@ interface DemoAccount {
 
 const DEPARTMENTS = ['AI & ML', 'CSE', 'IT', 'ECE', 'EEE', 'MECH', 'CIVIL', 'MBA']
 
+const FALLBACK_DEMO_ACCOUNTS: DemoAccount[] = [
+  {
+    role: 'student',
+    name: 'Vasantha',
+    roll_no: '24501A4204',
+    email: '24501a4204@pvpsit.ac.in',
+    department: 'AI & ML',
+    password: 'student123',
+  },
+  {
+    role: 'faculty',
+    name: 'Dr. K. Madhuri',
+    roll_no: 'FAC001',
+    email: 'madhuri.aiml@pvpsit.ac.in',
+    department: 'AI & ML',
+    password: 'faculty123',
+  },
+  {
+    role: 'admin',
+    name: 'Dr. S. Venkateswara Rao',
+    roll_no: 'ADMIN01',
+    email: 'admin@pvpsit.ac.in',
+    department: 'LIBRARY',
+    password: 'admin123',
+  },
+]
+
 export function LoginPage() {
   const { login, register } = useAuth()
   const navigate = useNavigate()
@@ -37,7 +64,13 @@ export function LoginPage() {
   const { data: demoData } = useQuery({
     queryKey: ['demo-accounts'],
     queryFn: () => api<{ demo_mode: boolean; accounts: DemoAccount[] }>('/api/auth/demo-accounts'),
+    retry: 3,
+    refetchOnMount: 'always',
   })
+
+  const showDemoAccess = demoData ? demoData.demo_mode : true
+  const demoAccounts =
+    demoData && demoData.accounts && demoData.accounts.length > 0 ? demoData.accounts : FALLBACK_DEMO_ACCOUNTS
 
   const doLogin = async (id: string, pwd: string) => {
     setError(null)
@@ -293,13 +326,13 @@ export function LoginPage() {
             </form>
           )}
 
-          {demoData?.demo_mode && demoData.accounts.length > 0 && (
+          {showDemoAccess && demoAccounts.length > 0 && (
             <div className="mt-6 border-t border-amber-100 pt-4">
               <p className="mb-2.5 text-[11px] font-extrabold uppercase tracking-wider text-[#A3957B]">
                 Instant One-Click Demo Access
               </p>
               <div className="space-y-2">
-                {demoData.accounts.map((acc) => {
+                {demoAccounts.map((acc) => {
                   const Icon =
                     acc.role === 'admin' ? ShieldCheck : acc.role === 'faculty' ? GraduationCap : UserCheck
                   return (

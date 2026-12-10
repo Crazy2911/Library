@@ -107,8 +107,11 @@ def reset_demo(db: Session = Depends(get_db), _: User = Depends(require_admin)):
     settings = get_settings()
     if not settings.DEMO_MODE:
         raise HTTPException(status_code=403, detail="Reset is only enabled when DEMO_MODE=true")
+    # Release any read transaction locks on Postgres before atomic re-seed
+    db.rollback()
     from app.seed.seed import seed_database
     seed_database(reset=True)
+    invalidate_recommender_cache()
     return {"ok": True, "message": "Demo database reset cleanly."}
 
 

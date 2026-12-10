@@ -194,9 +194,20 @@ def demo_accounts(db: Session = Depends(get_db)):
     settings = get_settings()
     if not settings.DEMO_MODE:
         return {"demo_mode": False, "accounts": []}
+
+    # Self-heal if database was ever left empty on a fresh/interrupted deployment
+    if settings.AUTO_SEED and db.query(User).count() == 0:
+        db.rollback()
+        from app.seed.seed import seed_database
+        seed_database(reset=False)
+
+    preferred_rolls = {"student": "24501A4204", "faculty": "FAC001", "admin": "ADMIN01"}
     samples = []
     for role in ("student", "faculty", "admin"):
-        u = db.query(User).filter(User.role == role).order_by(User.id.asc()).first()
+        u = (
+            db.query(User).filter(User.role == role, User.roll_no == preferred_rolls[role]).first()
+            or db.query(User).filter(User.role == role).order_by(User.id.asc()).first()
+        )
         if u:
             samples.append(
                 {
