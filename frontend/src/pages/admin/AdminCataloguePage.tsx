@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { AlertCircle, Barcode, CheckCircle2, MapPin, Plus, Printer, Search, Sparkles, Upload } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { AlertCircle, Barcode, CheckCircle2, MapPin, Plus, Printer, RotateCcw, Search, Sparkles, Upload } from 'lucide-react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, downloadPdfFile } from '../../lib/api'
 import { PVPSIT_RACKS } from '../../components/RackView3D'
@@ -30,10 +30,23 @@ const EMPTY_FORM = {
   total_copies: 3,
 }
 
+const DRAFT_KEY = 'slh_admin_add_book_draft'
+
 export function AdminCataloguePage() {
   const qc = useQueryClient()
   const [q, setQ] = useState('')
-  const [form, setForm] = useState(EMPTY_FORM)
+  const [form, setForm] = useState<typeof EMPTY_FORM>(() => {
+    try {
+      const saved = sessionStorage.getItem(DRAFT_KEY)
+      if (saved) {
+        const parsed = JSON.parse(saved)
+        if (parsed?.form) return { ...EMPTY_FORM, ...parsed.form }
+      }
+    } catch {
+      // ignore
+    }
+    return EMPTY_FORM
+  })
   const [banner, setBanner] = useState<{ ok: boolean; text: string } | null>(null)
   const [lookingUp, setLookingUp] = useState(false)
   const [scannerOpen, setScannerOpen] = useState(false)
@@ -42,8 +55,32 @@ export function AdminCataloguePage() {
     suggestedRack: number
     suggestedCol: number
     existing: ExistingBookNotice | null
-  } | null>(null)
+  } | null>(() => {
+    try {
+      const saved = sessionStorage.getItem(DRAFT_KEY)
+      if (saved) {
+        const parsed = JSON.parse(saved)
+        if (parsed?.lookupMeta) return parsed.lookupMeta
+      }
+    } catch {
+      // ignore
+    }
+    return null
+  })
   const [coverPreviewErr, setCoverPreviewErr] = useState(false)
+
+  // Persist scanned ISBN & auto-filled metadata in sessionStorage so mobile camera resume or reload never loses it!
+  useEffect(() => {
+    try {
+      if (form.isbn || form.title || form.author) {
+        sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ form, lookupMeta }))
+      } else {
+        sessionStorage.removeItem(DRAFT_KEY)
+      }
+    } catch {
+      // ignore
+    }
+  }, [form, lookupMeta])
 
   const { data } = useQuery({
     queryKey: ['admin-books', q],
@@ -75,6 +112,11 @@ export function AdminCataloguePage() {
       setForm(EMPTY_FORM)
       setLookupMeta(null)
       setCoverPreviewErr(false)
+      try {
+        sessionStorage.removeItem(DRAFT_KEY)
+      } catch {
+        // ignore
+      }
       qc.invalidateQueries({ queryKey: ['admin-books'] })
       qc.invalidateQueries({ queryKey: ['books'] })
       qc.invalidateQueries({ queryKey: ['rack-heatmap'] })
@@ -202,7 +244,7 @@ export function AdminCataloguePage() {
                     lookupIsbn()
                   }
                 }}
-                placeholder="ISBN-13 / ISBN-10 (optional)"
+                placeholder="ISBN (optional)"
                 className="input w-48 bg-white py-1.5 text-xs font-mono"
               />
               <button
@@ -391,6 +433,25 @@ export function AdminCataloguePage() {
           >
             <Plus className="h-4 w-4" /> {createMut.isPending ? 'Saving…' : 'Add Book'}
           </button>
+          {(form.isbn || form.title || form.author) && (
+            <button
+              type="button"
+              onClick={() => {
+                setForm(EMPTY_FORM)
+                setLookupMeta(null)
+                setCoverPreviewErr(false)
+                setBanner(null)
+                try {
+                  sessionStorage.removeItem(DRAFT_KEY)
+                } catch {
+                  // ignore
+                }
+              }}
+              className="btn-ghost text-xs"
+            >
+              <RotateCcw className="h-3.5 w-3.5" /> Reset Form
+            </button>
+          )}
           <span className="text-[11px] text-[#786B53]">Instantly searchable, synchronized across accounts, and mapped to the 3D rack view</span>
         </div>
       </form>

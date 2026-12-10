@@ -392,17 +392,21 @@ def generate_book_labels_pdf(book: Book) -> bytes:
 
 
 def normalize_isbn(raw: str) -> str:
-    """Extract clean ISBN-10 or ISBN-13 characters from barcode/QR/manual text."""
+    """Extract clean ISBN-10 or ISBN-13 characters from barcode/QR/manual text.
+    Handles hyphens, spaces, URLs, 'ISBN:' prefixes, and 18-digit EAN-13 + 5-digit price add-on barcodes.
+    """
     text = (raw or "").strip().upper()
-    # Look for a 13-digit EAN/ISBN starting with 978/979 first (handles URLs or prefixed strings)
-    m13 = re.search(r"(97[89][\d\-\s]{10,16})", text)
-    if m13:
-        digits = "".join(ch for ch in m13.group(1) if ch.isdigit())
-        if len(digits) == 13:
-            return digits
+    digits_only = "".join(ch for ch in text if ch.isdigit())
+    # Handle EAN-13 with optional 2- or 5-digit price add-on (e.g. 978935253014400595)
+    idx978 = digits_only.find("978")
+    idx979 = digits_only.find("979")
+    starts = [i for i in (idx978, idx979) if i >= 0 and len(digits_only) - i >= 13]
+    if starts:
+        pos = min(starts)
+        return digits_only[pos : pos + 13]
     cleaned = "".join(ch for ch in text if ch.isdigit() or ch == "X")
-    if len(cleaned) == 13 and cleaned.isdigit():
-        return cleaned
+    if len(cleaned) >= 13 and cleaned[:13].isdigit() and cleaned.startswith(("978", "979")):
+        return cleaned[:13]
     if len(cleaned) == 10 and cleaned[:9].isdigit():
         return cleaned
     return cleaned
@@ -573,100 +577,172 @@ async def lookup_isbn_metadata(isbn: str, db: Session | None = None) -> dict[str
 
     headers = {"User-Agent": "PVPSIT-SmartLibraryHub/1.0 (library@pvpsit.ac.in)"}
     async with httpx.AsyncClient(timeout=6.0, follow_redirects=True, headers=headers) as client:
-        # Provider 1: Open Library jscmd=data (fast, free, unlimited)
-        ol_data = await _fetch_json_with_retry(
-            client,
-            "https://openlibrary.org/api/books",
-            params={"bibkeys": f"ISBN:{clean}", "format": "json", "jscmd": "data"},
-            retries=1,
-        )
-        if ol_data and f"ISBN:{clean}" in ol_data:
-            item = ol_data[f"ISBN:{clean}"]
-            title = (item.get("title") or "").strip()
-            sub = (item.get("subtitle") or "").strip()
-            if title and sub and sub.lower() not in title.lower():
-                title = f"{title}: {sub}"
-            author = ", ".join(a.get("name", "") for a in item.get("authors", []) if a.get("name"))
-            publisher = ", ".join(p.get("name", "") for p in item.get("publishers", []) if p.get("name")) or None
-            subjects = [s.get("name", "") for s in item.get("subjects", []) if s.get("name")]
-            year = _parse_year(item.get("publish_date"))
-            notes = item.get("notes")
-            if isinstance(notes, str) and notes.strip():
-                description = notes.strip()[:500]
-            elif isinstance(notes, dict) and notes.get("value"):
-                description = str(notes["value"]).strip()[:500]
-            excerpts = item.get("excerpts") or []
-            if not description and excerpts and isinstance(excerpts[0], dict) and excerpts[0].get("text"):
-                description = str(excerpts[0]["text"]).strip()[:500]
-            ol_cover = (item.get("cover") or {}).get("large") or (item.get("cover") or {}).get("medium")
-            if ol_cover:
-                cover_url = ol_cover.replace("http://", "https://")
-            source = "Open Library"
-
-        # Provider 2: Open Library /isbn/{clean}.json + /works/{key}.json (catches missing editions & descriptions)
-        if not title or not description:
-            ol_ed = await _fetch_json_with_retry(client, f"https://openlibrary.org/isbn/{clean}.json", retries=1)
-            if ol_ed:
-                if not title and ol_ed.get("title"):
-                    title = str(ol_ed["title"]).strip()
-                    source = source or "Open Library"
-                if not publisher and ol_ed.get("publishers"):
-                    publisher = ", ".join(str(p) for p in ol_ed["publishers"][:2])
-                if not year:
-                    year = _parse_year(ol_ed.get("publish_date"))
-                if not description and ol_ed.get("description"):
-                    dval = ol_ed["description"]
-                    description = (dval.get("value") if isinstance(dval, dict) else str(dval)).strip()[:500]
-                # Fetch linked work for description/subjects if still missing
-                works = ol_ed.get("works") or []
-                if works and isinstance(works[0], dict) and works[0].get("key") and (not description or not subjects):
-                    wdata = await _fetch_json_with_retry(client, f"https://openlibrary.org{works[0]['key']}.json", retries=0)
-                    if wdata:
-                        if not description and wdata.get("description"):
+        # Provider 1: Open Library Search API (cleanest titles & highest Indian/global coverage — checks ISBN-13 & ISBN-10)
+        for cand in candidate_isbns:
+            ol_s = await _fetch_json_with_retry(
+                client,
+                "https://openlibrary.org/search.json",
+                params={"isbn": cand, "limit": 1, "fields": "title,subtitle,author_name,publisher,first_publish_year,subject,key,cover_i"},
+                retries=1,
+            )
+            docs = (ol_s or {}).get("docs") or []
+            if docs:
+                doc = docs[0]
+                t = (doc.get("title") or "").strip()
+                if t:
+                    title = t
+                    sub = (doc.get("subtitle") or "").strip()
+                    if sub and sub.lower() not in title.lower():
+                        title = f"{title}: {sub}"
+                    if doc.get("author_name"):
+                        author = ", ".join(str(a) for a in doc["author_name"][:4])
+                    if doc.get("publisher"):
+                        publisher = ", ".join(str(p) for p in doc["publisher"][:2])
+                    if doc.get("first_publish_year"):
+                        year = _parse_year(doc["first_publish_year"])
+                    if doc.get("subject"):
+                        subjects = [str(s) for s in doc["subject"][:6]]
+                    if doc.get("cover_i"):
+                        cover_url = f"https://covers.openlibrary.org/b/id/{doc['cover_i']}-L.jpg"
+                    if doc.get("key") and str(doc["key"]).startswith("/works/"):
+                        wdata = await _fetch_json_with_retry(client, f"https://openlibrary.org{doc['key']}.json", retries=0)
+                        if wdata and wdata.get("description"):
                             dval = wdata["description"]
                             description = (dval.get("value") if isinstance(dval, dict) else str(dval)).strip()[:500]
-                        if not subjects and wdata.get("subjects"):
-                            subjects = [str(s) for s in wdata["subjects"][:5]]
-                # Fetch author name if still missing
-                if not author and ol_ed.get("authors"):
-                    names = []
-                    for a in ol_ed["authors"][:3]:
-                        if isinstance(a, dict) and a.get("key"):
-                            ad = await _fetch_json_with_retry(client, f"https://openlibrary.org{a['key']}.json", retries=0)
-                            if ad and ad.get("name"):
-                                names.append(str(ad["name"]))
-                    if names:
-                        author = ", ".join(names)
+                    source = "Open Library"
+                    break
 
-        # Provider 3: Google Books API fallback (silently skipped if quota-limited / 429)
+        # Provider 2: Open Library /isbn/{cand}.json & jscmd=data (enriches missing fields or catches direct editions)
+        if not title or not author or not description or not publisher:
+            for cand in candidate_isbns:
+                ol_ed = await _fetch_json_with_retry(client, f"https://openlibrary.org/isbn/{cand}.json", retries=1)
+                if ol_ed:
+                    if not title and ol_ed.get("title"):
+                        title = str(ol_ed["title"]).strip()
+                        source = source or "Open Library"
+                    if not publisher and ol_ed.get("publishers"):
+                        publisher = ", ".join(str(p) for p in ol_ed["publishers"][:2])
+                    if not year:
+                        year = _parse_year(ol_ed.get("publish_date"))
+                    if not description and ol_ed.get("description"):
+                        dval = ol_ed["description"]
+                        description = (dval.get("value") if isinstance(dval, dict) else str(dval)).strip()[:500]
+                    works = ol_ed.get("works") or []
+                    if works and isinstance(works[0], dict) and works[0].get("key") and (not description or not subjects):
+                        wdata = await _fetch_json_with_retry(client, f"https://openlibrary.org{works[0]['key']}.json", retries=0)
+                        if wdata:
+                            if not description and wdata.get("description"):
+                                dval = wdata["description"]
+                                description = (dval.get("value") if isinstance(dval, dict) else str(dval)).strip()[:500]
+                            if not subjects and wdata.get("subjects"):
+                                subjects = [str(s) for s in wdata["subjects"][:5]]
+                    if not author and ol_ed.get("authors"):
+                        names = []
+                        for a in ol_ed["authors"][:3]:
+                            if isinstance(a, dict) and a.get("key"):
+                                ad = await _fetch_json_with_retry(client, f"https://openlibrary.org{a['key']}.json", retries=0)
+                                if ad and ad.get("name"):
+                                    names.append(str(ad["name"]))
+                        if names:
+                            author = ", ".join(names)
+                    break
+
+        if not title:
+            for cand in candidate_isbns:
+                ol_data = await _fetch_json_with_retry(
+                    client,
+                    "https://openlibrary.org/api/books",
+                    params={"bibkeys": f"ISBN:{cand}", "format": "json", "jscmd": "data"},
+                    retries=0,
+                )
+                if ol_data and f"ISBN:{cand}" in ol_data:
+                    item = ol_data[f"ISBN:{cand}"]
+                    t = (item.get("title") or "").strip()
+                    if t and "discount code" not in t.lower():
+                        title = t
+                        author = author or ", ".join(a.get("name", "") for a in item.get("authors", []) if a.get("name"))
+                        publisher = publisher or ", ".join(p.get("name", "") for p in item.get("publishers", []) if p.get("name")) or None
+                        subjects = subjects or [s.get("name", "") for s in item.get("subjects", []) if s.get("name")]
+                        year = year or _parse_year(item.get("publish_date"))
+                        ol_cover = (item.get("cover") or {}).get("large") or (item.get("cover") or {}).get("medium")
+                        if ol_cover and not cover_url:
+                            cover_url = ol_cover.replace("http://", "https://")
+                        source = source or "Open Library"
+                        break
+
+        # Provider 3: Google Books API (checks ISBN-13 & ISBN-10; gracefully skips 429)
         if not title or not author or not description:
-            gb = await _fetch_json_with_retry(
+            for cand in candidate_isbns:
+                gb = await _fetch_json_with_retry(
+                    client,
+                    "https://www.googleapis.com/books/v1/volumes",
+                    params={"q": f"isbn:{cand}"},
+                    retries=0,
+                )
+                items = (gb or {}).get("items") or []
+                if items:
+                    vi = items[0].get("volumeInfo") or {}
+                    if not title and vi.get("title"):
+                        title = str(vi["title"]).strip()
+                        source = source or "Google Books"
+                    if not author and vi.get("authors"):
+                        author = ", ".join(str(a) for a in vi["authors"][:4])
+                    if not publisher and vi.get("publisher"):
+                        publisher = str(vi["publisher"]).strip()
+                    if not year:
+                        year = _parse_year(vi.get("publishedDate"))
+                    if not subjects and vi.get("categories"):
+                        subjects = [str(c) for c in vi["categories"][:4]]
+                    if not description and vi.get("description"):
+                        description = str(vi["description"]).strip()[:500]
+                    thumb = (vi.get("imageLinks") or {}).get("thumbnail") or (vi.get("imageLinks") or {}).get("smallThumbnail")
+                    if thumb and not cover_url:
+                        cover_url = str(thumb).replace("http://", "https://")
+                    break
+
+        # Provider 4: Finna.fi Union Library Catalog (large international academic library index)
+        if not title:
+            finna = await _fetch_json_with_retry(
                 client,
-                "https://www.googleapis.com/books/v1/volumes",
-                params={"q": f"isbn:{clean}"},
+                "https://api.finna.fi/api/v1/search",
+                params={"lookfor": clean, "type": "ISN", "limit": 1},
                 retries=0,
             )
-            items = (gb or {}).get("items") or []
-            if items:
-                vi = items[0].get("volumeInfo") or {}
-                if not title and vi.get("title"):
-                    title = str(vi["title"]).strip()
-                    source = source or "Google Books"
-                if not author and vi.get("authors"):
-                    author = ", ".join(str(a) for a in vi["authors"][:4])
-                if not publisher and vi.get("publisher"):
-                    publisher = str(vi["publisher"]).strip()
+            recs = (finna or {}).get("records") or []
+            if recs:
+                rec = recs[0]
+                if rec.get("title"):
+                    title = str(rec["title"]).strip().rstrip(" /:")
+                    source = "Finna Library Catalog"
+                if not author and rec.get("nonPresenterAuthors"):
+                    author = ", ".join(str(a.get("name", "")) for a in rec["nonPresenterAuthors"][:3] if a.get("name"))
                 if not year:
-                    year = _parse_year(vi.get("publishedDate"))
-                if not subjects and vi.get("categories"):
-                    subjects = [str(c) for c in vi["categories"][:4]]
-                if not description and vi.get("description"):
-                    description = str(vi["description"]).strip()[:500]
-                thumb = (vi.get("imageLinks") or {}).get("thumbnail") or (vi.get("imageLinks") or {}).get("smallThumbnail")
-                if thumb and not cover_url:
-                    cover_url = str(thumb).replace("http://", "https://")
+                    year = _parse_year(rec.get("year"))
+                if not subjects and rec.get("subjects"):
+                    subjects = [str(s[0]) if isinstance(s, list) and s else str(s) for s in rec["subjects"][:4]]
 
-        # Provider 4: Crossref API fallback (excellent for Springer, Elsevier, Pearson, IEEE academic books)
+        # Provider 5: Libris National Library Catalog (excellent international STEM & CS coverage)
+        if not title:
+            lib = await _fetch_json_with_retry(
+                client,
+                "https://libris.kb.se/xsearch",
+                params={"query": f"ISBN:{clean}", "format": "json", "n": 1},
+                retries=0,
+            )
+            lst = ((lib or {}).get("xsearch") or {}).get("list") or []
+            if lst:
+                rec = lst[0]
+                if rec.get("title"):
+                    title = str(rec["title"]).strip()
+                    source = "Libris Library Catalog"
+                if not author and rec.get("creator"):
+                    author = str(rec["creator"]).strip()
+                if not publisher and rec.get("publisher"):
+                    publisher = str(rec["publisher"]).strip()
+                if not year:
+                    year = _parse_year(rec.get("date"))
+
+        # Provider 6: Crossref Academic API (Springer, Elsevier, IEEE, Wiley, Taylor & Francis)
         if not title:
             cr = await _fetch_json_with_retry(
                 client,
@@ -695,6 +771,28 @@ async def lookup_isbn_metadata(isbn: str, db: Session | None = None) -> dict[str
                     year = _parse_year(parts[0] if parts else None)
                 if not subjects and ci.get("subject"):
                     subjects = [str(s) for s in ci["subject"][:4]]
+
+        # Provider 7: Open Library broad q= search fallback (catches non-standard/Indian ISBN editions)
+        if not title:
+            ol_q = await _fetch_json_with_retry(
+                client,
+                "https://openlibrary.org/search.json",
+                params={"q": clean, "limit": 1, "fields": "title,author_name,publisher,first_publish_year,subject"},
+                retries=0,
+            )
+            qdocs = (ol_q or {}).get("docs") or []
+            if qdocs and qdocs[0].get("title"):
+                qd = qdocs[0]
+                title = str(qd["title"]).strip()
+                if qd.get("author_name"):
+                    author = ", ".join(str(a) for a in qd["author_name"][:4])
+                if qd.get("publisher"):
+                    publisher = ", ".join(str(p) for p in qd["publisher"][:2])
+                if qd.get("first_publish_year"):
+                    year = _parse_year(qd["first_publish_year"])
+                if qd.get("subject"):
+                    subjects = [str(s) for s in qd["subject"][:5]]
+                source = "Open Library"
 
     # Provider 5: Local existing DB record or curated seed fallback (works even completely offline!)
     if not title and existing_book_info:

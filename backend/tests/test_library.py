@@ -566,8 +566,9 @@ def test_isbn_validation_smart_rack_suggestion_and_duplicate_guard():
         suggest_rack_and_column,
     )
 
-    # 1. Normalization & checksum validation (handles hyphens, spaces, prefixes, bad check digits)
+    # 1. Normalization & checksum validation (handles hyphens, spaces, prefixes, 5-digit price add-ons, bad check digits)
     assert normalize_isbn("ISBN 978-0-13-468599-1") == "9780134685991"
+    assert normalize_isbn("978013468599155995") == "9780134685991"
     assert is_valid_isbn("9780134685991") is True
     assert is_valid_isbn("0131103628") is True
     assert is_valid_isbn("9780134685999") is False  # bad check digit caught!

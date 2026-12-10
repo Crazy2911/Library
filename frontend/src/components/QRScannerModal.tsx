@@ -16,6 +16,28 @@ const SAMPLE_ISBNS = [
   { label: 'Python Crash Course', isbn: '9781718502703' },
 ]
 
+function stopAllVideoTracks(container: HTMLElement | null) {
+  if (!container) return
+  try {
+    const videos = container.querySelectorAll('video')
+    videos.forEach((v) => {
+      const stream = v.srcObject as MediaStream | null
+      if (stream) {
+        stream.getTracks().forEach((t) => {
+          try {
+            t.stop()
+          } catch {
+            // ignore
+          }
+        })
+        v.srcObject = null
+      }
+    })
+  } catch {
+    // ignore
+  }
+}
+
 export function QRScannerModal({
   title,
   placeholder = 'Paste or type QR code...',
@@ -28,15 +50,70 @@ export function QRScannerModal({
   const [photoError, setPhotoError] = useState<string | null>(null)
   const [scanningPhoto, setScanningPhoto] = useState(false)
   const [cameraActive, setCameraActive] = useState(false)
+
+  // Imperative DOM host so React NEVER conflicts with html5-qrcode DOM mutations (prevents blank screen crash!)
+  const hostRef = useRef<HTMLDivElement | null>(null)
   const scannerRef = useRef<Html5Qrcode | null>(null)
+  const startedRef = useRef(false)
+  const stoppingRef = useRef(false)
+  const deliveredRef = useRef(false)
   const onScanRef = useRef(onScan)
   onScanRef.current = onScan
-  const decodedOnceRef = useRef(false)
-  const regionId = useRef(`qr-reader-${Math.random().toString(36).slice(2, 8)}`).current
-  const fileRegionId = useRef(`qr-file-${Math.random().toString(36).slice(2, 8)}`).current
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+
+  const safeStopScanner = async () => {
+    if (stoppingRef.current) return
+    stoppingRef.current = true
+    const sc = scannerRef.current
+    scannerRef.current = null
+    if (sc && startedRef.current) {
+      startedRef.current = false
+      try {
+        await sc.stop()
+      } catch {
+        // ignore if already stopped
+      }
+      try {
+        sc.clear()
+      } catch {
+        // ignore
+      }
+    }
+    stopAllVideoTracks(hostRef.current)
+  }
+
+  const deliverValue = async (rawValue: string) => {
+    const clean = (rawValue || '').trim()
+    if (!clean || deliveredRef.current) return
+    deliveredRef.current = true
+    // Always finish stopping the camera & releasing video tracks BEFORE parent unmounts modal!
+    await safeStopScanner()
+    window.setTimeout(() => {
+      onScanRef.current(clean)
+    }, 0)
+  }
+
+  const handleClose = async () => {
+    await safeStopScanner()
+    window.setTimeout(() => {
+      onCloseRef.current()
+    }, 0)
+  }
 
   useEffect(() => {
     let mounted = true
+    const host = hostRef.current
+    if (!host) return
+
+    // Create a detached child mount managed purely by html5-qrcode, outside React reconciliation
+    host.innerHTML = ''
+    const mountEl = document.createElement('div')
+    const mountId = `qr-mount-${Math.random().toString(36).slice(2, 9)}`
+    mountEl.id = mountId
+    mountEl.style.width = '100%'
+    host.appendChild(mountEl)
+
     const formats =
       mode === 'isbn'
         ? [
@@ -52,45 +129,56 @@ export function QRScannerModal({
 
     const startCamera = async () => {
       try {
-        const scanner = new Html5Qrcode(regionId, { formatsToSupport: formats, verbose: false })
+        const scanner = new Html5Qrcode(mountId, { formatsToSupport: formats, verbose: false })
         scannerRef.current = scanner
         await scanner.start(
           { facingMode: 'environment' },
           {
-            fps: 12,
-            qrbox: mode === 'isbn' ? { width: 270, height: 130 } : { width: 230, height: 230 },
+            fps: 10,
+            qrbox: mode === 'isbn' ? { width: 260, height: 120 } : { width: 220, height: 220 },
           },
           (decoded) => {
-            if (!mounted || decodedOnceRef.current) return
-            decodedOnceRef.current = true
-            scanner.stop().catch(() => {})
-            onScanRef.current(decoded)
+            if (!mounted || deliveredRef.current) return
+            void deliverValue(decoded)
           },
           () => {}
         )
+        startedRef.current = true
         if (mounted) setCameraActive(true)
+        else void safeStopScanner()
       } catch {
         if (mounted) {
           setCamError(
             mode === 'isbn'
-              ? 'Live camera unavailable on this device. Upload/capture a photo of the back-cover barcode or enter the ISBN below.'
-              : 'Camera unavailable (HTTPS required on mobile devices, or no camera attached). You can still paste or enter the QR token below.'
+              ? 'Live camera unavailable on this device. Snap/upload a barcode photo or enter the ISBN below.'
+              : 'Camera unavailable (HTTPS required on mobile, or no camera attached). Enter the QR token below.'
           )
         }
       }
     }
-    startCamera()
+    void startCamera()
+
     return () => {
       mounted = false
-      if (scannerRef.current) {
-        scannerRef.current.stop().catch(() => {})
+      void safeStopScanner()
+      if (host) {
+        try {
+          host.innerHTML = ''
+        } catch {
+          // ignore
+        }
       }
     }
-  }, [mode, regionId])
+  }, [mode])
 
   const handlePhotoScan = async (file: File) => {
     setPhotoError(null)
     setScanningPhoto(true)
+    const tempDiv = document.createElement('div')
+    const tempId = `qr-file-${Math.random().toString(36).slice(2, 9)}`
+    tempDiv.id = tempId
+    tempDiv.style.display = 'none'
+    document.body.appendChild(tempDiv)
     try {
       const formats =
         mode === 'isbn'
@@ -98,22 +186,29 @@ export function QRScannerModal({
               Html5QrcodeSupportedFormats.EAN_13,
               Html5QrcodeSupportedFormats.EAN_8,
               Html5QrcodeSupportedFormats.UPC_A,
+              Html5QrcodeSupportedFormats.UPC_E,
               Html5QrcodeSupportedFormats.CODE_128,
+              Html5QrcodeSupportedFormats.CODE_39,
               Html5QrcodeSupportedFormats.QR_CODE,
             ]
           : [Html5QrcodeSupportedFormats.QR_CODE]
-      const decoder = new Html5Qrcode(fileRegionId, { formatsToSupport: formats, verbose: false })
+      const decoder = new Html5Qrcode(tempId, { formatsToSupport: formats, verbose: false })
       const decoded = await decoder.scanFile(file, false)
       try {
         decoder.clear()
       } catch {
         // ignore
       }
-      onScanRef.current(decoded)
+      await deliverValue(decoded)
     } catch {
-      setPhotoError('Could not read a barcode from that photo. Ensure the ISBN barcode is sharp & well-lit, or type the digits below.')
+      setPhotoError('Could not detect a barcode in that photo. Make sure the ISBN bars are sharp & horizontal, or type the digits below.')
     } finally {
       setScanningPhoto(false)
+      try {
+        tempDiv.remove()
+      } catch {
+        // ignore
+      }
     }
   }
 
@@ -127,16 +222,18 @@ export function QRScannerModal({
             </div>
             <h3 className="font-serif text-xl font-bold text-[#1F1A11]">{title}</h3>
           </div>
-          <button onClick={onClose} className="rounded-full bg-amber-100/70 p-1.5 text-[#473D2B] hover:bg-amber-200">
+          <button
+            type="button"
+            onClick={() => void handleClose()}
+            className="rounded-full bg-amber-100/70 p-1.5 text-[#473D2B] hover:bg-amber-200"
+          >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         <div className="overflow-hidden rounded-2xl border border-amber-200 bg-[#1F1A11]">
-          <div id={regionId} className="min-h-[220px] w-full" />
+          <div ref={hostRef} className="min-h-[220px] w-full" />
         </div>
-        {/* Hidden mount used strictly for image-file barcode decoding */}
-        <div id={fileRegionId} className="hidden" />
 
         {camError && (
           <p className="mt-2 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-800">{camError}</p>
@@ -161,7 +258,7 @@ export function QRScannerModal({
                 className="hidden"
                 onChange={(e) => {
                   const f = e.target.files?.[0]
-                  if (f) handlePhotoScan(f)
+                  if (f) void handlePhotoScan(f)
                   e.target.value = ''
                 }}
               />
@@ -175,7 +272,7 @@ export function QRScannerModal({
         <form
           onSubmit={(e) => {
             e.preventDefault()
-            if (manual.trim()) onScan(manual.trim())
+            if (manual.trim()) void deliverValue(manual.trim())
           }}
           className="mt-4 border-t border-amber-100 pt-3"
         >
@@ -204,7 +301,7 @@ export function QRScannerModal({
               <button
                 key={s.isbn}
                 type="button"
-                onClick={() => onScan(s.isbn)}
+                onClick={() => void deliverValue(s.isbn)}
                 className="rounded-full border border-amber-200 bg-[#FFFBEB] px-2.5 py-0.5 text-[10.5px] font-bold text-[#713F12] hover:bg-[#FEF08A]"
               >
                 {s.label}

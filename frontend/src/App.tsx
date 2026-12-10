@@ -100,11 +100,47 @@ function HomeRouter() {
   return <StudentDashboard />
 }
 
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props)
+    this.state = { hasError: false, message: '' }
+  }
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || 'Unexpected display error' }
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="flex min-h-screen items-center justify-center bg-[#FFFDF5] p-6">
+          <div className="card max-w-md space-y-3 p-6 text-center">
+            <h2 className="font-serif text-2xl font-bold text-[#1F1A11]">Recovered from a display hiccup</h2>
+            <p className="text-xs text-[#786B53]">
+              Your unsaved form draft and session are preserved. Tap below to continue.
+            </p>
+            <button
+              type="button"
+              onClick={() => this.setState({ hasError: false, message: '' })}
+              className="btn-primary text-xs"
+            >
+              Continue
+            </button>
+          </div>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
+
 export default function App() {
   return (
-    <QueryClientProvider client={queryClient}>
-      <LiveSyncBridge />
-      <AuthProvider>
+    <AppErrorBoundary>
+      <QueryClientProvider client={queryClient}>
+        <LiveSyncBridge />
+        <AuthProvider>
         <BrowserRouter>
           <Routes>
             <Route path="/login" element={<LoginPage />} />
@@ -142,5 +178,6 @@ export default function App() {
         </BrowserRouter>
       </AuthProvider>
     </QueryClientProvider>
+    </AppErrorBoundary>
   )
 }
