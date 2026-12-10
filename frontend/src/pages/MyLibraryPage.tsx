@@ -163,11 +163,16 @@ export function MyLibraryPage() {
                   )}
                   <button
                     onClick={() => renewMut.mutate(l.id)}
-                    disabled={l.renewed_count >= 1 || renewMut.isPending}
+                    disabled={l.renewed_count >= 1 || l.fine_outstanding > 0 || renewMut.isPending}
                     className="btn-secondary py-1.5 text-xs"
-                    title="Extend due date by 15 days"
+                    title={
+                      l.fine_outstanding > 0
+                        ? `Pay and clear your ₹${l.fine_outstanding} overdue fine before renewing`
+                        : 'Extend due date by 15 days'
+                    }
                   >
-                    <RefreshCw className="h-3.5 w-3.5" /> {l.renewed_count >= 1 ? 'Renewed' : 'Renew'}
+                    <RefreshCw className="h-3.5 w-3.5" />{' '}
+                    {l.renewed_count >= 1 ? 'Renewed' : l.fine_outstanding > 0 ? 'Pay Fine to Renew' : 'Renew'}
                   </button>
                 </div>
                 {l.fine_outstanding > 0 && l.latest_fine_payment?.status === 'rejected' && (

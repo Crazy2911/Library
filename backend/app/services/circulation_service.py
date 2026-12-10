@@ -330,6 +330,15 @@ def renew_loan(db: Session, loan_id: int, user: User) -> Loan:
     if loan.renewed_count >= 1:
         raise ValueError("This loan has already been renewed once")
 
+    # Enforce overdue fine payment before allowing renewal (prevent renewing to dodge fines!)
+    fine_per_day = int(get_all_settings(db).get("fine_per_day", 1))
+    metrics = compute_loan_metrics(loan, fine_per_day=fine_per_day)
+    if metrics["fine_outstanding"] > 0:
+        raise ValueError(
+            f"Cannot renew an overdue book with unpaid fine (₹{metrics['fine_outstanding']}). "
+            "Please pay and clear your overdue fine first."
+        )
+
     # Block renewal if another student has a pending request for this title
     waiting = (
         db.query(BookRequest)

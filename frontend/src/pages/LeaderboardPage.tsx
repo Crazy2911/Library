@@ -40,8 +40,8 @@ export function LeaderboardPage() {
   const myRank = data?.my_rank
   const maxScore = Math.max(top3[0]?.score || 1, 1)
 
-  // Podium display order: #2 (Left), #1 (Center Elevated), #3 (Right)
-  const podiumOrder = [top3[1], top3[0], top3[2]].filter(Boolean) as LeaderEntry[]
+  // Natural DOM order (#1, #2, #3) for mobile vertical stack; desktop md: reorders into #2 (Left) | #1 (Center) | #3 (Right)
+  const podiumOrder = top3.slice(0, 3)
 
   return (
     <div className="space-y-6">
@@ -108,7 +108,7 @@ export function LeaderboardPage() {
                 const isSecond = st.rank === 2
                 const theme = isFirst
                   ? {
-                      card: 'border-2 border-[#EAB308] bg-gradient-to-b from-[#FEF9C3] via-[#FFFDF2] to-white shadow-xl md:-mt-4',
+                      card: 'md:order-2 border-2 border-[#EAB308] bg-gradient-to-b from-[#FEF9C3] via-[#FFFDF2] to-white shadow-xl md:-mt-4',
                       ring: 'bg-gradient-to-br from-[#FDE047] to-[#D97706] text-white',
                       pedestal: 'bg-gradient-to-r from-[#FACC15] to-[#F59E0B] text-[#1F1A11] h-14',
                       label: '1ST PLACE · GOLD SCHOLAR',
@@ -116,14 +116,14 @@ export function LeaderboardPage() {
                     }
                   : isSecond
                     ? {
-                        card: 'border border-slate-300 bg-gradient-to-b from-slate-100/90 via-white to-white shadow-md',
+                        card: 'md:order-1 border border-slate-300 bg-gradient-to-b from-slate-100/90 via-white to-white shadow-md',
                         ring: 'bg-gradient-to-br from-slate-300 to-slate-500 text-white',
                         pedestal: 'bg-gradient-to-r from-slate-200 to-slate-300 text-slate-800 h-10',
                         label: '2ND PLACE · SILVER',
                         Icon: Trophy,
                       }
                     : {
-                        card: 'border border-orange-300/90 bg-gradient-to-b from-orange-50/90 via-white to-white shadow-md',
+                        card: 'md:order-3 border border-orange-300/90 bg-gradient-to-b from-orange-50/90 via-white to-white shadow-md',
                         ring: 'bg-gradient-to-br from-amber-600 to-orange-700 text-white',
                         pedestal: 'bg-gradient-to-r from-orange-200 to-amber-300 text-orange-950 h-8',
                         label: '3RD PLACE · BRONZE',

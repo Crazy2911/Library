@@ -705,7 +705,12 @@ def test_fine_upi_payment_duplicate_utr_and_admin_verification():
     s2_h = {"Authorization": f"Bearer {client.post('/api/auth/login', json={'identifier': '24501A0509', 'password': 'pass123'}).json()['access_token']}"}
     adm_h = {"Authorization": f"Bearer {client.post('/api/auth/login', json={'identifier': 'ADM_FIN', 'password': 'pass123'}).json()['access_token']}"}
 
-    # 1. Student gets dynamic UPI QR for overdue fine
+    # 1. Student CANNOT dodge overdue fine by renewing before paying!
+    blocked_renew = client.post(f"/api/circulation/loans/{l1_id}/renew", headers=s1_h)
+    assert blocked_renew.status_code == 400
+    assert "unpaid fine" in blocked_renew.json()["detail"].lower()
+
+    # 2. Student gets dynamic UPI QR for overdue fine
     qr = client.get(f"/api/circulation/loans/{l1_id}/fine-qr", headers=s1_h)
     assert qr.status_code == 200
     assert qr.json()["fine_outstanding"] == 6
@@ -731,6 +736,11 @@ def test_fine_upi_payment_duplicate_utr_and_admin_verification():
 
     my_loans = client.get("/api/circulation/my/loans", headers=s1_h).json()
     assert my_loans["total_outstanding_fine"] == 0
+
+    # 5. Once fine is cleared, student CAN renew the loan cleanly
+    ok_renew = client.post(f"/api/circulation/loans/{l1_id}/renew", headers=s1_h)
+    assert ok_renew.status_code == 200
+    assert ok_renew.json()["renewed_count"] == 1
 
 
 def test_private_avatar_doubts_telugu_announcements_leaderboard_holidays():
